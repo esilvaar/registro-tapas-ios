@@ -1,0 +1,60 @@
+# Builds an UNSIGNED .ipa on a free GitHub macOS machine (there is no Mac at home).
+# The .ipa is then signed and installed from Linux with a free Apple ID (Sideloader, see README).
+# Run it from the Actions tab ("Run workflow") or by pushing a tag v*.
+name: iOS .ipa sin firmar
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependencias (también arma la página del lector)
+        run: npm ci
+
+      - name: Pruebas en la máquina (lector con fotos reales, cola, validación)
+        run: npm test
+
+      - name: Generar el proyecto nativo de iOS
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Xcode
+        run: xcodebuild -version
+
+      - name: Compilar sin firma (Release, con el JavaScript incluido)
+        run: |
+          set -o pipefail
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -n1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Workspace: $WORKSPACE  Scheme: $SCHEME"
+          xcodebuild archive \
+            -workspace "$WORKSPACE" -scheme "$SCHEME" -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/app.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            | tail -n 200
+
+      - name: Empaquetar .ipa
+        run: |
+          APP=$(ls -d "$RUNNER_TEMP"/app.xcarchive/Products/Applications/*.app | head -n1)
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry ../RegistroTapas-sin-firmar.ipa Payload)
+          ls -lh "$RUNNER_TEMP/RegistroTapas-sin-firmar.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RegistroTapas-ipa
+          path: ${{ runner.temp }}/RegistroTapas-sin-firmar.ipa
+          retention-days: 30

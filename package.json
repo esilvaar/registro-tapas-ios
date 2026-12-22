@@ -1,22 +1,46 @@
 {
-  "name": "zebra_ios",
+  "name": "registro-tapas-ios",
   "version": "1.0.0",
   "main": "index.ts",
   "dependencies": {
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "@react-native-community/datetimepicker": "9.2.1",
     "expo": "~58.1.4",
+    "expo-asset": "~58.0.21",
+    "expo-camera": "~58.0.15",
+    "expo-crypto": "~58.0.9",
+    "expo-device": "~58.0.5",
+    "expo-file-system": "~58.0.18",
+    "expo-image-manipulator": "~58.0.16",
+    "expo-secure-store": "~58.0.4",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
-    "react-native": "0.88.2"
+    "react-native": "0.88.2",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-webview": "14.0.1"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@types/react": "~19.3.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.0.0",
+    "eslint-config-expo": "~58.0.4",
+    "jpeg-js": "^0.4.4",
+    "onnxruntime-node": "^1.31.1",
+    "onnxruntime-web": "^1.31.1",
+    "tsx": "^4.23.16",
     "typescript": "~6.0.3"
   },
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "build:reader": "node scripts/build-reader.mjs",
+    "postinstall": "node scripts/build-reader.mjs",
+    "test": "node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "expo lint"
   },
   "private": true
 }

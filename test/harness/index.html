@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Prueba del lector (WebView)</title></head>
+<body style="font-family: sans-serif">
+<h3>Prueba del lector del WebView</h3>
+<p>Hace lo mismo que la app: carga la página del lector y le manda el WebAssembly, los modelos y una foto en trozos base64.</p>
+<select id="photo">
+  <option>6844</option><option>6845</option><option>6857</option><option>6858</option><option>6859</option>
+</select>
+<button id="run" disabled>Leer</button>
+<pre id="out">Cargando…</pre>
+<img id="img" width="500">
+<iframe id="frame" style="display:none"></iframe>
+<script type="module">
+const out = document.getElementById('out');
+const frame = document.getElementById('frame');
+const pending = new Map();
+let seq = 0;
+const CHUNK = 512 * 1024;
+
+function toBase64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function onMessage(raw) {
+  const m = JSON.parse(raw);
+  if (m.type === 'log') out.textContent += '\nlog: ' + m.message;
+  const p = pending.get(m.id);
+  if (!p) return;
+  if (m.type === 'ack' || m.type === 'result') { pending.delete(m.id); p.resolve(m.value); }
+  if (m.type === 'error') { pending.delete(m.id); p.reject(new Error(m.message)); }
+}
+const wait = id => new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+async function sendBinary(bytes) {
+  const id = 'b' + seq++;
+  const b64 = toBase64(bytes);
+  for (let i = 0; i < b64.length; i += CHUNK) {
+    const done = wait(id);
+    frame.contentWindow.zebraReader.chunk(id, b64.slice(i, i + CHUNK));
+    await done;
+  }
+  return id;
+}
+async function call(message) {
+  const id = 'c' + seq++;
+  const done = wait(id);
+  frame.contentWindow.zebraReader.call(JSON.stringify({ ...message, id }));
+  return done;
+}
+const bytes = async url => new Uint8Array(await (await fetch(url)).arrayBuffer());
+
+frame.srcdoc = await (await fetch('/build/reader.html')).text();
+await new Promise(r => frame.addEventListener('load', r, { once: true }));
+frame.contentWindow.ReactNativeWebView = { postMessage: onMessage };
+while (!frame.contentWindow.zebraReader) await new Promise(r => setTimeout(r, 50));
+
+const t0 = performance.now();
+const init = await call({
+  op: 'init',
+  wasm: await sendBinary(await bytes('/assets/reader/ort-wasm-simd-threaded.wasm')),
+  detector: await sendBinary(await bytes('/assets/models/label_detector.onnx')),
+  ocr: await sendBinary(await bytes('/assets/models/ocr.onnx')),
+  alphabet: await (await fetch('/assets/models/alphabet.json')).json(),
+  layout: await (await fetch('/assets/models/field_layout.json')).json(),
+});
+out.textContent = `Listo en ${((performance.now() - t0) / 1000).toFixed(1)} s. Clases: ${init.classes.join(', ')}`;
+const run = document.getElementById('run');
+run.disabled = false;
+run.onclick = async () => {
+  out.textContent = 'Leyendo…';
+  const photo = await sendBinary(await bytes(`/test/labels/IMG_${document.getElementById('photo').value}.jpg`));
+  const r = await call({ op: 'read', photo });
+  document.getElementById('img').src = r.rectifiedImage ?? '';
+  const values = Object.fromEntries(Object.entries(r.fields).map(([k, v]) => [k, v.value + (v.isConfident ? '' : ' (revisar)')]));
+  out.textContent = `encontrada=${r.isLabelFound} total=${Math.round(r.totalMs)} ms\n` + JSON.stringify(values, null, 1);
+  window.lastResult = { found: r.isLabelFound, values, totalMs: r.totalMs };
+};
+window.harnessReady = true;
+</script>
+</body>
+</html>

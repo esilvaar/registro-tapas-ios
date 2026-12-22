@@ -1,13 +1,18 @@
 {
   "expo": {
-    "name": "zebra_ios",
-    "slug": "zebra_ios",
+    "name": "Registro de tapas",
+    "slug": "registro-tapas",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": false,
+      "bundleIdentifier": "com.registrotapas.ios",
+      "buildNumber": "1",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -20,6 +25,23 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "La cámara lee la etiqueta de las cajas y los códigos de barras.",
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "La app no usa Face ID."
+        }
+      ],
+      "expo-asset",
+      "@react-native-community/datetimepicker"
+    ]
   }
 }
