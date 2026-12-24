@@ -2,6 +2,7 @@
   "expo": {
     "name": "Registro de tapas",
     "slug": "registro-tapas",
+    "scheme": "registrotapas",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -27,6 +28,7 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      "expo-router",
       [
         "expo-camera",
         {
@@ -41,7 +43,14 @@
         }
       ],
       "expo-asset",
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "La app abre tus fotos solo para leer la etiqueta de una caja o de una preforma.",
+          "microphonePermission": false
+        }
+      ]
     ]
   }
 }

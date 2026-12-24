@@ -78,7 +78,13 @@ class ReaderBridge {
   }
 
   onMessage = (event: WebViewMessageEvent) => {
-    const message = JSON.parse(event.nativeEvent.data) as { type: string; id?: string; value?: unknown; message?: string };
+    let message: { type: string; id?: string; value?: unknown; message?: string };
+    try {
+      message = JSON.parse(event.nativeEvent.data);
+    } catch {
+      console.warn('reader page sent a message that is not JSON:', event.nativeEvent.data.slice(0, 200));
+      return;
+    }
     if (message.type === 'ready') this.pageReady();
     if (message.type === 'log') console.warn('reader page:', message.message);
     const waiting = message.id ? this.pending.get(message.id) : undefined;

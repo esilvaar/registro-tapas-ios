@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useColorScheme } from 'react-native';
 
 /** Same palette as the Android app (ui/theme/Color.kt) and the web app. */
@@ -33,4 +34,14 @@ export const DarkPalette: Palette = {
 
 export function useColors(): Palette {
   return useColorScheme() === 'dark' ? DarkPalette : LightPalette;
+}
+
+/**
+ * Styles that depend on the palette, created once per theme (not on every render):
+ * `const s = useThemedStyles(makeStyles)` with `const makeStyles = (c: Palette) => StyleSheet.create({...})`.
+ * Keep the factory at module level, so its identity never changes.
+ */
+export function useThemedStyles<T>(factory: (c: Palette) => T): T {
+  const c = useColors();
+  return useMemo(() => factory(c), [factory, c]);
 }
