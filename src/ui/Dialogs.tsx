@@ -1,19 +1,29 @@
 import { ReactNode, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { parseQr, sheetSettingsProblem } from '../data/sheetUrlPolicy';
-import { useApp } from './AppContext';
+import { useDialog, useOperator, useSheet } from './AppContext';
 import { CameraModal, CameraRequest } from './components/CameraModal';
 import { AppButton, AppTextField, ErrorNotice } from './components/controls';
-import { useColors } from './theme';
+import { Palette, useThemedStyles } from './theme';
+
+const makeStyles = (c: Palette) => StyleSheet.create({
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', padding: 20 },
+  dialog: { borderRadius: 16, padding: 20, backgroundColor: c.surface },
+  title: { color: c.text, fontSize: 18, fontWeight: '700' },
+  hint: { color: c.muted, fontSize: 14, marginTop: 8 },
+  small: { color: c.muted, fontSize: 13, marginTop: 8 },
+  row: { flexDirection: 'row', gap: 10, marginTop: 10 },
+});
 
 function AppDialog({ title, visible, onClose, children }: { title: string; visible: boolean; onClose: () => void; children: ReactNode }) {
-  const c = useColors();
+  const s = useThemedStyles(makeStyles);
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <KeyboardAvoidingView behavior="padding" style={styles.backdrop}>
+      {/* Android already resizes the window for the keyboard; iOS needs the padding. */}
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={s.backdrop}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-        <View style={[styles.dialog, { backgroundColor: c.surface }]}>
-          <Text style={{ color: c.text, fontSize: 18, fontWeight: '700' }}>{title}</Text>
+        <View style={s.dialog}>
+          <Text style={s.title}>{title}</Text>
           {children}
         </View>
       </KeyboardAvoidingView>
@@ -22,12 +32,12 @@ function AppDialog({ title, visible, onClose, children }: { title: string; visib
 }
 
 export function OperatorDialog({ visible, onClose }: { visible: boolean; onClose: () => void }) {
-  const app = useApp();
-  const c = useColors();
+  const { operator, updateOperator } = useOperator();
+  const s = useThemedStyles(makeStyles);
   return (
     <AppDialog title="Operario" visible={visible} onClose={onClose}>
-      <Text style={{ color: c.muted, fontSize: 14, marginTop: 8 }}>Se usa en todos los registros que hagas desde este teléfono.</Text>
-      <AppTextField label="Nombre" value={app.operator} onChange={app.updateOperator} placeholder="Tu nombre" maxLength={80} />
+      <Text style={s.hint}>Se usa en todos los registros que hagas desde este teléfono.</Text>
+      <AppTextField label="Nombre" value={operator} onChange={updateOperator} placeholder="Tu nombre" maxLength={80} />
       <AppButton title="Listo" primary onPress={onClose} style={{ marginTop: 18 }} />
     </AppDialog>
   );
@@ -43,9 +53,9 @@ function qrMessage(hasUrl: boolean, hasKey: boolean) {
  * with the URL, the key or both can be read. Mount it only while open, so every opening starts from what is saved.
  */
 export function SheetSettingsDialog({ visible, onClose }: { visible: boolean; onClose: () => void }) {
-  const app = useApp();
-  const c = useColors();
-  const [url, setUrl] = useState(app.sheetUrl);
+  const sheet = useSheet();
+  const s = useThemedStyles(makeStyles);
+  const [url, setUrl] = useState(sheet.sheetUrl);
   const [key, setKey] = useState('');
   const [error, setError] = useState('');
   const [qrStatus, setQrStatus] = useState('');
@@ -64,28 +74,28 @@ export function SheetSettingsDialog({ visible, onClose }: { visible: boolean; on
   });
 
   const save = () => {
-    const problem = sheetSettingsProblem(url, key, app.hasKey);
+    const problem = sheetSettingsProblem(url, key, sheet.hasKey);
     setError(problem);
     if (problem) return;
-    app.updateSheet(url, key);
+    sheet.updateSheet(url, key);
     setKey('');
     onClose();
   };
 
   return (
     <AppDialog title="Planilla" visible={visible} onClose={onClose}>
-      <Text style={{ color: c.muted, fontSize: 14, marginTop: 8 }}>
+      <Text style={s.hint}>
         URL del Web App de Apps Script (termina en /exec) y la clave que muestra el menú Registro de tapas › Ver clave de acceso de la planilla.
         También puedes leerlas desde un código QR.
       </Text>
       <AppTextField label="URL del Web App" value={url} onChange={t => { setUrl(t); setError(''); }}
         placeholder="https://script.google.com/macros/s/…/exec" maxLength={300} />
       <AppTextField label="Clave" value={key} onChange={t => { setKey(t); setError(''); }} secret maxLength={100}
-        placeholder={app.hasKey ? 'Guardada (déjala en blanco para mantenerla)' : ''} />
-      {qrStatus !== '' && <Text style={{ color: c.muted, fontSize: 13, marginTop: 8 }}>{qrStatus}</Text>}
+        placeholder={sheet.hasKey ? 'Guardada (déjala en blanco para mantenerla)' : ''} />
+      {qrStatus !== '' && <Text style={s.small}>{qrStatus}</Text>}
       {error !== '' && <ErrorNotice text={error} />}
       <AppButton title="Leer QR con la cámara" onPress={scanQr} style={{ marginTop: 14 }} />
-      <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+      <View style={s.row}>
         <AppButton title="Cancelar" onPress={onClose} style={{ flex: 1 }} />
         <AppButton title="Guardar" primary onPress={save} style={{ flex: 1 }} />
       </View>
@@ -94,7 +104,14 @@ export function SheetSettingsDialog({ visible, onClose }: { visible: boolean; on
   );
 }
 
-const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', padding: 20 },
-  dialog: { borderRadius: 16, padding: 20 },
-});
+/** The operator and spreadsheet dialogs, opened through useUi(). Mount once, inside AppProvider. */
+export function AppDialogs() {
+  const { dialog, closeDialog } = useDialog();
+  return (
+    <>
+      <OperatorDialog visible={dialog === 'operator'} onClose={closeDialog} />
+      {/* Mounted only while open, so every opening starts from what is saved. */}
+      {dialog === 'sheet' && <SheetSettingsDialog visible onClose={closeDialog} />}
+    </>
+  );
+}

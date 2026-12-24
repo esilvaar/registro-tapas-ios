@@ -7,10 +7,13 @@ import { Prefs } from '../../data/deviceStorage';
 import { CappingRecord, cappingFromJson, cappingToJson, Sheet } from '../../data/records';
 import { findDuplicate, prefs, queue } from '../../data/services';
 import { LabelScan, readerBridge } from '../../reader/readerBridge';
-import { useApp } from '../AppContext';
+import { useOperator } from '../AppContext';
 import {
-  AppButton, AppCard, AppTextField, ErrorNotice, FormActions, LoadingBar, SectionTitle, ShiftControl, StatusLine, YesNoControl,
+  AppCard, AppTextField, CurrentStatus, ErrorNotice, FormActions, LoadingBar, SectionTitle, ShiftControl, YesNoControl,
 } from '../components/controls';
+import { PhotoSourceButton } from '../components/photos';
+import { useScrollToTop } from '../ScreenLayout';
+import { notify } from '../statusMessage';
 import { DateField, TimeField } from '../components/dateFields';
 import { useColors } from '../theme';
 
@@ -49,7 +52,8 @@ function useDuplicate(lot: string, box: string): CappingRecord | null {
  * production date and box; the operator completes the rest.
  */
 export function PackagingScreen() {
-  const app = useApp();
+  const { operator, updateOperator } = useOperator();
+  const scrollToTop = useScrollToTop();
   const c = useColors();
   const [busy, setBusy] = useState(false);
   const [scan, setScan] = useState<LabelScan | null>(null);
@@ -70,16 +74,16 @@ export function PackagingScreen() {
 
   const readPhoto = async (base64: string) => {
     setBusy(true); setError('');
-    app.notify('Leyendo la etiqueta…');
+    notify('Leyendo la etiqueta…');
     try {
       const result = await readerBridge.read(base64);
-      if (!result.isLabelFound) { app.notify(result.message, true); return; }
+      if (!result.isLabelFound) { notify(result.message, true); return; }
       setScan(result);
       setValues(Object.fromEntries(CAPPING_FIELDS.map(k => [k, result.fields[k]?.value ?? ''])));
       setCappingTime(LocalDates.currentTime());
-      app.notify(scanMessage(result));
+      notify(scanMessage(result));
     } catch (e) {
-      app.notify(e instanceof Error ? e.message : 'Error al leer', true);
+      notify(e instanceof Error ? e.message : 'Error al leer', true);
     } finally {
       setBusy(false);
     }
@@ -94,34 +98,33 @@ export function PackagingScreen() {
   };
 
   const save = () => {
-    const form = { labelValues: values, processDate, cappingTime, isAromaOk: aroma, isAppearanceOk: appearance, shift, operator: app.operator };
+    const form = { labelValues: values, processDate, cappingTime, isAromaOk: aroma, isAppearanceOk: appearance, shift, operator };
     const problem = firstCappingProblem(form);
     if (problem) { setError(problem.message); if (problem.field) inputs.current[problem.field]?.focus(); return; }
     const v = Object.fromEntries(CAPPING_FIELDS.map(k => [k, values[k].trim()]));
     const draft = {
       processDate, cappingTime, order: v[LabelField.ORDER], lot: v[LabelField.LOT], productionDate: v[LabelField.DATE], box: v[LabelField.BOX],
-      isAromaOk: aroma === true, isAppearanceOk: appearance === true, shift, operator: app.operator.trim(),
+      isAromaOk: aroma === true, isAppearanceOk: appearance === true, shift, operator: operator.trim(),
       isScanned: scan !== null, correctedFields: scan ? CAPPING_FIELDS.filter(k => v[k] !== scan.fields[k]?.value) : [],
     };
     queue.add(Sheet.CAPPING, cappingToJson(draft));
     clear();
-    app.scrollToTop();
+    scrollToTop();
     const compliance = draft.isAromaOk && draft.isAppearanceOk ? '' : ' Quedó marcado como NO conforme.';
-    app.notify(`Registrado: caja ${draft.box}, lote ${draft.lot} a las ${draft.cappingTime}.${compliance}`);
+    notify(`Registrado: caja ${draft.box}, lote ${draft.lot} a las ${draft.cappingTime}.${compliance}`);
   };
 
   return (
     <View>
-      <AppButton title="Reconocer etiqueta" primary disabled={busy}
-        onPress={() => app.openCamera({ mode: 'photo', onPhoto: b => void readPhoto(b) })} />
+      <PhotoSourceButton title="Reconocer etiqueta" disabled={busy} onPhoto={b => void readPhoto(b)} />
       {busy && <LoadingBar />}
-      <StatusLine text={app.message.text} isError={app.message.isError} />
+      <CurrentStatus />
       <AppCard style={{ marginBottom: 24 }}>
         {scan?.rectifiedImage && (
           <Image source={{ uri: scan.rectifiedImage }} style={{ width: '100%', aspectRatio: 1000 / 960, borderRadius: 10, marginBottom: 16 }} />
         )}
         <SectionTitle title="Datos de la tapa" first />
-        {!scan && <Text style={{ color: c.muted, fontSize: 14, marginTop: 6 }}>Usa <Text style={{ fontWeight: '700' }}>Reconocer</Text> para llenarlos desde la etiqueta, o escríbelos.</Text>}
+        {!scan && <Text style={{ color: c.muted, fontSize: 14, marginTop: 6 }}>Usa <Text style={{ fontWeight: '700' }}>Reconocer etiqueta</Text> para llenarlos con una foto (cámara o galería), o escríbelos.</Text>}
         {CAPPING_FIELDS.map(k => (
           <AppTextField key={k} label={CAPPING_NAMES[k]} value={values[k]} onChange={t => setValues(old => ({ ...old, [k]: t }))}
             needsReview={needsReview(k)} numeric={k !== LabelField.DATE} placeholder={k === LabelField.DATE ? 'dd-mm-aaaa' : ''}
@@ -141,8 +144,8 @@ export function PackagingScreen() {
         <YesNoControl label="Apariencia" value={appearance} onChange={setAppearance} />
         <SectionTitle title="Responsable" />
         <ShiftControl value={shift} onChange={s => { setShift(s); prefs.putString(Prefs.SHIFT, s); }} />
-        <AppTextField label="Operario" value={app.operator} onChange={app.updateOperator} placeholder="Nombre" maxLength={80} />
-        <FormActions error={error} onSave={save} onClear={() => { clear(); app.notify('Formulario limpio.'); }} enabled={!busy} />
+        <AppTextField label="Operario" value={operator} onChange={updateOperator} placeholder="Nombre" maxLength={80} />
+        <FormActions error={error} onSave={save} onClear={() => { clear(); notify('Formulario limpio.'); }} enabled={!busy} />
       </AppCard>
     </View>
   );

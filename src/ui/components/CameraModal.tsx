@@ -1,10 +1,9 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { MAX_PHOTO_SIDE } from '../../reader/labelReader';
 import { AppButton } from './controls';
+import { shrinkPhoto } from './photoProcessing';
 
 /** The camera of the iPhone replaces the Zebra camera and its DataWedge trigger. */
 export type CameraRequest =
@@ -12,18 +11,6 @@ export type CameraRequest =
   | { mode: 'scan'; title: string; onCode: (code: string, type: string) => void };
 
 const BARCODE_TYPES = ['qr', 'code128', 'code39', 'code93', 'ean13', 'ean8', 'itf14', 'upc_a', 'upc_e', 'datamatrix', 'pdf417', 'codabar', 'aztec'] as const;
-
-/** Photo reduced to the reader's size, as JPEG base64 (the reader would shrink it anyway). */
-async function shrinkPhoto(uri: string, width: number, height: number): Promise<string> {
-  const context = ImageManipulator.manipulate(uri);
-  const longest = Math.max(width, height);
-  if (longest > MAX_PHOTO_SIDE) {
-    context.resize(width >= height ? { width: MAX_PHOTO_SIDE, height: null } : { width: null, height: MAX_PHOTO_SIDE });
-  }
-  const image = await context.renderAsync();
-  const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.9, base64: true });
-  return saved.base64 ?? '';
-}
 
 export function CameraModal({ request, onClose }: { request: CameraRequest | null; onClose: () => void }) {
   const [permission, requestPermission] = useCameraPermissions();
