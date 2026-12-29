@@ -5,7 +5,9 @@ import { View } from 'react-native';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import alphabet from '../../assets/models/alphabet.json';
 import fieldLayout from '../../assets/models/field_layout.json';
+import preformLayout from '../../assets/models/preform_layout.json';
 import type { FieldReading } from './labelReader';
+import { OnDemandModel } from './onDemandModel';
 import { READER_HTML } from './webview/readerHtml.generated';
 
 /** What the form shows after reading a photo. */
@@ -34,7 +36,8 @@ interface PageHandle {
 
 /**
  * Talks to the hidden WebView where the reader runs (src/reader/webview/entry.ts). It sends the
- * WebAssembly and the models once at start, and then one photo per reading.
+ * WebAssembly and the cap models once at start, the preform model when its screen opens, and then one photo
+ * per reading.
  */
 class ReaderBridge {
   private webView: PageHandle | null = null;
@@ -45,6 +48,7 @@ class ReaderBridge {
   private listeners = new Set<() => void>();
   state: ReaderState = { kind: 'loading' };
   private starting: Promise<void> | null = null;
+  readonly preformModel = new OnDemandModel(isCurrent => this.loadPreform(isCurrent), () => this.listeners.forEach(l => l()));
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -65,6 +69,7 @@ class ReaderBridge {
     this.starting = null;
     this.pageLoaded = new Promise<void>(resolve => { this.pageReady = resolve; });
     this.setState({ kind: 'loading' });
+    this.preformModel.pageLost();
   }
 
   /** "Reintentar" after a failed start: reloads the page, which starts again from zero. */
@@ -97,7 +102,7 @@ class ReaderBridge {
   /** Loads the models in the page (once); later calls wait for the same start. */
   start(): Promise<void> {
     this.starting ??= this.load().then(
-      () => this.setState({ kind: 'ready' }),
+      () => { this.setState({ kind: 'ready' }); this.preformModel.pageReady(); },
       e => {
         console.error('[reader] load failed', e);
         this.setState({ kind: 'failed', message: `No se pudo cargar el lector: ${e instanceof Error ? e.message : e}` });
@@ -129,6 +134,26 @@ class ReaderBridge {
     const binaries = { wasm: await send(wasm), detector: await send(detector), ocr: await send(ocr) };
     await this.call({ op: 'init', ...binaries, alphabet, layout: fieldLayout });
     step('models loaded');
+  }
+
+  /** The preform model alone: the WebAssembly and PaddleOCR are already in the page. */
+  private async loadPreform(isCurrent: () => boolean) {
+    const started = Date.now();
+    await this.start();
+    if (this.state.kind === 'failed') throw new Error(this.state.message);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- Metro bundles assets only through require()
+    const [corners] = await Asset.loadAsync(require('../../assets/models/preform_corners.onnx'));
+    const base64 = await new File(corners.localUri ?? corners.uri).base64();
+    if (!isCurrent()) return; // the page restarted meanwhile: another load is on its way
+    await this.call({ op: 'initPreform', corners: await this.sendBinary(base64), layout: preformLayout });
+    console.log(`[reader] preform model loaded (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+  }
+
+  /** Reads a photo of the preform label; it loads the model first if it is not there. */
+  async readPreform(photoBase64: string): Promise<Pick<LabelScan, 'isLabelFound' | 'fields' | 'rectifiedImage' | 'totalMs'>> {
+    await this.preformModel.request();
+    const photo = await this.sendBinary(photoBase64);
+    return (await this.call({ op: 'readPreform', photo })) as LabelScan;
   }
 
   /** Reads a JPEG photo that is already upright (base64 without the data: prefix). */

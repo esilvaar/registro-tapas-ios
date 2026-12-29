@@ -18,11 +18,7 @@ export const SCREENS = {
   },
   preforma: {
     title: 'Preforma', short: 'Preforma', icon: 'barcode-scan', href: '/preforma',
-    description: 'Carga de preformas: escanea el código del pallet, revisa y registra.',
-  },
-  'preforma-etiqueta': {
-    title: 'Preforma por etiqueta', short: 'Pref. IA', icon: 'tag-text-outline', href: '/preforma-etiqueta',
-    description: 'Carga de preformas leyendo la etiqueta del pallet con una foto (modelo de IA en preparación).',
+    description: 'Carga de preformas: reconoce la etiqueta del pallet con una foto, escanea su código y registra.',
   },
   registros: {
     title: 'Registros', short: 'Registros', icon: 'format-list-bulleted', href: '/registros',

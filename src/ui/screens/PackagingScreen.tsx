@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Image, Text, TextInputInstance, View } from 'react-native';
 import { CAPPING_FIELDS, CAPPING_NAMES, LabelField } from '../../domain/fields';
 import { isValidLabelField, LocalDates } from '../../domain/fieldFormat';
@@ -9,9 +9,10 @@ import { findDuplicate, prefs, queue } from '../../data/services';
 import { LabelScan, readerBridge } from '../../reader/readerBridge';
 import { useOperator } from '../AppContext';
 import {
-  AppCard, AppTextField, CurrentStatus, ErrorNotice, FormActions, LoadingBar, SectionTitle, ShiftControl, YesNoControl,
+  AppCard, AppTextField, CurrentStatus, ErrorNotice, FormActions, SectionTitle, ShiftControl, YesNoControl,
 } from '../components/controls';
 import { PhotoSourceButton } from '../components/photos';
+import { ReadingProgress } from '../components/ReadingProgress';
 import { useScrollToTop } from '../ScreenLayout';
 import { notify } from '../statusMessage';
 import { DateField, TimeField } from '../components/dateFields';
@@ -55,6 +56,7 @@ export function PackagingScreen() {
   const { operator, updateOperator } = useOperator();
   const scrollToTop = useScrollToTop();
   const c = useColors();
+  const reader = useSyncExternalStore(readerBridge.subscribe, readerBridge.getState);
   const [busy, setBusy] = useState(false);
   const [scan, setScan] = useState<LabelScan | null>(null);
   const [values, setValues] = useState(emptyValues);
@@ -74,7 +76,7 @@ export function PackagingScreen() {
 
   const readPhoto = async (base64: string) => {
     setBusy(true); setError('');
-    notify('Leyendo la etiqueta…');
+    notify('');
     try {
       const result = await readerBridge.read(base64);
       if (!result.isLabelFound) { notify(result.message, true); return; }
@@ -105,7 +107,6 @@ export function PackagingScreen() {
     const draft = {
       processDate, cappingTime, order: v[LabelField.ORDER], lot: v[LabelField.LOT], productionDate: v[LabelField.DATE], box: v[LabelField.BOX],
       isAromaOk: aroma === true, isAppearanceOk: appearance === true, shift, operator: operator.trim(),
-      isScanned: scan !== null, correctedFields: scan ? CAPPING_FIELDS.filter(k => v[k] !== scan.fields[k]?.value) : [],
     };
     queue.add(Sheet.CAPPING, cappingToJson(draft));
     clear();
@@ -117,8 +118,7 @@ export function PackagingScreen() {
   return (
     <View>
       <PhotoSourceButton title="Reconocer etiqueta" disabled={busy} onPhoto={b => void readPhoto(b)} />
-      {busy && <LoadingBar />}
-      <CurrentStatus />
+      {busy ? <ReadingProgress isReaderLoading={reader.kind === 'loading'} /> : <CurrentStatus />}
       <AppCard style={{ marginBottom: 24 }}>
         {scan?.rectifiedImage && (
           <Image source={{ uri: scan.rectifiedImage }} style={{ width: '100%', aspectRatio: 1000 / 960, borderRadius: 10, marginBottom: 16 }} />
@@ -140,10 +140,10 @@ export function PackagingScreen() {
           <TimeField label="Hora del tapado" value={cappingTime} onChange={setCappingTime} style={{ flex: 1 }} />
         </View>
         <SectionTitle title="Control de la tapa" />
-        <YesNoControl label="Aroma" value={aroma} onChange={setAroma} />
-        <YesNoControl label="Apariencia" value={appearance} onChange={setAppearance} />
+        <YesNoControl label="Aroma" value={aroma} onChange={setAroma} isMissing={error !== ''} />
+        <YesNoControl label="Apariencia" value={appearance} onChange={setAppearance} isMissing={error !== ''} />
         <SectionTitle title="Responsable" />
-        <ShiftControl value={shift} onChange={s => { setShift(s); prefs.putString(Prefs.SHIFT, s); }} />
+        <ShiftControl value={shift} onChange={s => { setShift(s); prefs.putString(Prefs.SHIFT, s); }} isMissing={error !== ''} />
         <AppTextField label="Operario" value={operator} onChange={updateOperator} placeholder="Nombre" maxLength={80} />
         <FormActions error={error} onSave={save} onClear={() => { clear(); notify('Formulario limpio.'); }} enabled={!busy} />
       </AppCard>

@@ -1,5 +1,4 @@
 import * as Crypto from 'expo-crypto';
-import * as Device from 'expo-device';
 import { AppsScriptClient, SheetConfig } from './appsScriptClient';
 import { FileQueueStorage, KeyValueStore } from './deviceStorage';
 import { Json, SheetApiError, SheetKey } from './records';
@@ -14,15 +13,9 @@ let sheetConfig: SheetConfig = { url: '', key: '' };
 export const prefs = new KeyValueStore();
 export const gateway = new AppsScriptClient(() => sheetConfig);
 
-/** Phone model, to tell the devices apart in the sheet (the "equipo" column). */
-function deviceName(): string {
-  return `${Device.modelName ?? 'iPhone'}`.trim();
-}
-
 export const queue = new SubmissionQueue({
   storage: new FileQueueStorage(),
   uploader: gateway,
-  deviceName: deviceName(),
   newId: () => Crypto.randomUUID(),
 });
 

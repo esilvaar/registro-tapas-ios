@@ -4,12 +4,13 @@
  *
  * Protocol with React Native (readerBridge.ts):
  *  - RN → page: window.zebraReader.chunk(id, base64) appends a piece of a binary; window.zebraReader.call(json)
- *    runs {op: 'init' | 'read', ...} where binaries are named by the id of their chunks.
+ *    runs {op: 'init' | 'read' | 'initPreform' | 'readPreform', ...} where binaries are named by the id of their chunks.
  *  - page → RN: ReactNativeWebView.postMessage(JSON) with {type: 'ack' | 'result' | 'error' | 'log', ...}.
  */
 import * as ort from 'onnxruntime-web/wasm';
 import { LabelReader } from '../labelReader';
 import { RgbaImage } from '../imageSampling';
+import { PreformLabelEngine } from '../preformLabelEngine';
 
 declare global {
   interface Window {
@@ -20,6 +21,9 @@ declare global {
 
 const chunks = new Map<string, Uint8Array[]>();
 let reader: LabelReader | null = null;
+/** Loaded when the Preforma screen opens, not at start. */
+let preformEngine: PreformLabelEngine | null = null;
+const SESSION_OPTIONS = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' } as const;
 
 function post(message: Record<string, unknown>) {
   window.ReactNativeWebView?.postMessage(JSON.stringify(message));
@@ -47,11 +51,19 @@ async function init(message: { wasm: string; detector: string; ocr: string; alph
   ort.env.wasm.wasmBinary = take(message.wasm);
   ort.env.wasm.numThreads = 1; // no SharedArrayBuffer in the WebView
   ort.env.wasm.proxy = false;
-  reader = await LabelReader.create(ort as never, take(message.detector), take(message.ocr), message.alphabet, message.layout, {
-    executionProviders: ['wasm'], graphOptimizationLevel: 'all',
-  });
+  reader = await LabelReader.create(ort as never, take(message.detector), take(message.ocr), message.alphabet, message.layout, SESSION_OPTIONS);
   await reader.warmUp();
   return { classes: reader.classes };
+}
+
+/** Adds the preform model; PaddleOCR is the one the cap reader already loaded. */
+async function initPreform(message: { corners: string; layout: Record<string, number[]> }) {
+  const corners = take(message.corners);
+  if (!reader) throw new Error('El lector aún no está listo.');
+  if (preformEngine) return;
+  const engine = await PreformLabelEngine.create(ort as never, corners, reader.recognizer, message.layout, SESSION_OPTIONS);
+  await engine.warmUp();
+  preformEngine = engine;
 }
 
 async function decodePhoto(bytes: Uint8Array): Promise<RgbaImage> {
@@ -75,17 +87,27 @@ async function toJpegDataUrl(image: RgbaImage): Promise<string> {
   return 'data:image/jpeg;base64,' + btoa(binary);
 }
 
-async function read(message: { photo: string }) {
-  if (!reader) throw new Error('El lector aún no está listo.');
-  const result = await reader.read(await decodePhoto(take(message.photo)));
+async function readWith(engine: LabelReader | PreformLabelEngine | null, message: { photo: string }) {
+  if (!engine) throw new Error('El lector aún no está listo.');
+  const result = await engine.read(await decodePhoto(take(message.photo)));
   const rectified = result.rectifiedImage ? await toJpegDataUrl(result.rectifiedImage) : null;
   return { ...result, rectifiedImage: rectified };
 }
 
+const OPERATIONS: Record<string, (message: any) => Promise<unknown>> = {
+  init,
+  read: message => readWith(reader, message),
+  initPreform,
+  readPreform: message => readWith(preformEngine, message),
+};
+
+/** One operation at a time: both readers share the OCR session, and the memory peaks do not add up. */
+let queue: Promise<void> = Promise.resolve();
+
 async function call(json: string) {
   const message = JSON.parse(json) as { id: string; op: string } & any;
   try {
-    const value = message.op === 'init' ? await init(message) : await read(message);
+    const value = await OPERATIONS[message.op](message);
     post({ type: 'result', id: message.id, value });
   } catch (e) {
     post({ type: 'error', id: message.id, message: e instanceof Error ? `${e.name}: ${e.message}` : String(e) });
@@ -100,7 +122,7 @@ window.zebraReader = {
     post({ type: 'ack', id });
   },
   call(json) {
-    void call(json);
+    queue = queue.then(() => call(json));
   },
 };
 window.addEventListener('error', e => post({ type: 'log', message: String(e.message) }));

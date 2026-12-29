@@ -2,12 +2,14 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { PREFORM_LABEL_HEIGHT, PREFORM_LABEL_WIDTH } from '../../reader/preformLabelEngine';
 import { AppButton } from './controls';
 import { shrinkPhoto } from './photoProcessing';
 
 /** The camera of the iPhone replaces the Zebra camera and its DataWedge trigger. */
+export type LabelGuide = 'cap' | 'preform';
 export type CameraRequest =
-  | { mode: 'photo'; onPhoto: (base64Jpeg: string) => void }
+  | { mode: 'photo'; guide: LabelGuide; onPhoto: (base64Jpeg: string) => void }
   | { mode: 'scan'; title: string; onCode: (code: string, type: string) => void };
 
 const BARCODE_TYPES = ['qr', 'code128', 'code39', 'code93', 'ean13', 'ean8', 'itf14', 'upc_a', 'upc_e', 'datamatrix', 'pdf417', 'codabar', 'aztec'] as const;
@@ -65,10 +67,10 @@ export function CameraModal({ request, onClose }: { request: CameraRequest | nul
       <View style={styles.root}>
         {body}
         <View style={[styles.top, { paddingTop: insets.top + 8 }]}>
-          <Text style={styles.title}>{request?.mode === 'scan' ? request.title : 'Apunta a la etiqueta completa'}</Text>
+          <Text style={styles.title}>{request?.mode === 'scan' ? request.title : busy ? 'Preparando la foto…' : 'Apunta a la etiqueta completa'}</Text>
           {error !== '' && <Text style={[styles.text, { color: '#FCA5A5' }]}>{error}</Text>}
         </View>
-        {request?.mode === 'photo' && permission?.granted && <View style={styles.frame} pointerEvents="none" />}
+        {request?.mode === 'photo' && permission?.granted && <View style={request.guide === 'preform' ? styles.preformFrame : styles.frame} pointerEvents="none" />}
         <View style={[styles.bottom, { paddingBottom: insets.bottom + 16 }]}>
           <AppButton title="Cancelar" onPress={close} style={{ flex: 1 }} />
           {request?.mode === 'photo' && (
@@ -91,6 +93,8 @@ const styles = StyleSheet.create({
   title: { color: '#fff', fontSize: 18, fontWeight: '700' },
   text: { color: '#fff', fontSize: 16 },
   frame: { position: 'absolute', left: '6%', right: '6%', top: '28%', bottom: '28%', borderWidth: 2, borderColor: 'rgba(255,255,255,0.8)', borderRadius: 14 },
+  // The pallet label is twice as tall as it is wide. In the flow, so the root centers it.
+  preformFrame: { alignSelf: 'center', width: '60%', aspectRatio: PREFORM_LABEL_WIDTH / PREFORM_LABEL_HEIGHT, borderWidth: 2, borderColor: 'rgba(255,255,255,0.8)', borderRadius: 14 },
   bottom: { position: 'absolute', bottom: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 20, paddingTop: 16, backgroundColor: 'rgba(0,0,0,0.45)' },
   shutter: { width: 76, height: 76, borderRadius: 38, backgroundColor: '#fff', borderWidth: 5, borderColor: 'rgba(255,255,255,0.5)', alignItems: 'center', justifyContent: 'center' },
 });

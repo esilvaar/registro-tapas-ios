@@ -2,7 +2,8 @@ import type * as Ort from 'onnxruntime-common';
 import { LABEL_FIELDS, LabelField } from '../domain/fields';
 import { RgbaImage, rectify, resample, shrink } from './imageSampling';
 import { Detection, PerspectiveFitter } from './perspectiveFitter';
-import { agreedValue, decodeCtc, extractFieldValue, splitTextLines, TextRead } from './textProcessing';
+import { agreedValue, extractFieldValue, splitTextLines, TextRead } from './textProcessing';
+import { OrtModule, TextCrop, TextRecognizer } from './textRecognizer';
 
 /** What the reader got for one field. */
 export interface FieldReading {
@@ -31,12 +32,6 @@ export interface ReadResult {
   ocrMs: number;
 }
 
-/** The ONNX Runtime module: onnxruntime-web in the app (WebView), onnxruntime-node in the PC tests. */
-export interface OrtModule {
-  InferenceSession: { create(model: Uint8Array, options?: Ort.InferenceSession.SessionOptions): Promise<Ort.InferenceSession> };
-  Tensor: new (type: 'float32', data: Float32Array, dims: readonly number[]) => Ort.Tensor;
-}
-
 export const RECTIFIED_WIDTH = 1000;
 export const RECTIFIED_HEIGHT = 960;
 /** The photo is reduced to this longest side before reading. */
@@ -45,9 +40,6 @@ export const MAX_PHOTO_SIDE = 2400;
 const DETECTOR_SIZE = 640;
 const LETTERBOX_GRAY = 114 / 255;
 const DETECTION_THRESHOLD = 0.35;
-const OCR_HEIGHT = 48;
-const OCR_MIN_WIDTH = 320;
-const OCR_MAX_WIDTH = 960;
 const MIN_KNOWN_FIELDS = 5;
 const DOUBTFUL_FIT_ERROR = 0.012;
 const MARGINS = [0, 0.006];
@@ -70,11 +62,6 @@ function orderLayout(layout: Record<string, number[]>): Record<string, number[]>
   return ordered;
 }
 
-interface TextCrop {
-  box: number[];
-  isWholeText: boolean;
-}
-
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 /**
@@ -89,9 +76,9 @@ export class LabelReader {
   private constructor(
     private readonly ort: OrtModule,
     private readonly detector: Ort.InferenceSession,
-    private readonly recognizer: Ort.InferenceSession,
+    /** Shared with the preform reader. */
+    readonly recognizer: TextRecognizer,
     readonly classes: string[],
-    private readonly alphabet: string[],
     layout: Record<string, number[]>,
   ) {
     this.fieldLayout = orderLayout(layout);
@@ -107,15 +94,14 @@ export class LabelReader {
       throw new Error('label_detector.onnx no es un modelo de estas etiquetas');
     }
     const detector = await ort.InferenceSession.create(detectorModel, options);
-    const recognizer = await ort.InferenceSession.create(ocrModel, options);
-    return new LabelReader(ort, detector, recognizer, classes, alphabet, layout);
+    const recognizer = await TextRecognizer.create(ort, ocrModel, alphabet, options);
+    return new LabelReader(ort, detector, recognizer, classes, layout);
   }
 
   /** One empty pass of each model, so the first real photo does not pay for the preparation. */
   async warmUp(): Promise<void> {
     await this.runDetector(new Float32Array(3 * DETECTOR_SIZE * DETECTOR_SIZE).fill(LETTERBOX_GRAY));
-    const x = new this.ort.Tensor('float32', new Float32Array(3 * OCR_HEIGHT * OCR_MIN_WIDTH), [1, 3, OCR_HEIGHT, OCR_MIN_WIDTH]);
-    await this.recognizer.run({ [this.recognizer.inputNames[0]]: x });
+    await this.recognizer.warmUp();
   }
 
   async read(photo: RgbaImage): Promise<ReadResult> {
@@ -217,7 +203,7 @@ export class LabelReader {
         boxes.forEach(b => crops.push({ field, margin: index, crop: { box: b, isWholeText: field === LabelField.PRODUCT } }));
       });
     }
-    const texts = await this.recognize(image, crops.map(c => c.crop));
+    const texts = await this.recognizer.recognize(image, crops.map(c => c.crop));
     const out: Record<string, TextRead[]> = {};
     for (const field of fields) {
       out[field] = margins.map((_, index) => {
@@ -226,40 +212,6 @@ export class LabelReader {
           text: parts.map(p => p.text).join(' '),
           confidence: parts.length > 0 ? Math.min(...parts.map(p => p.confidence)) : 0,
         };
-      });
-    }
-    return out;
-  }
-
-  /** Crops grouped by tensor width (almost all 320); each group goes in a single batch. */
-  private async recognize(image: RgbaImage, crops: TextCrop[]): Promise<TextRead[]> {
-    const prepared = crops.map((crop, index) => {
-      const [x0, y0, x1, y1] = crop.box;
-      const w = x1 - x0, h = y1 - y0;
-      const width = Math.max(OCR_HEIGHT, Math.min(OCR_MAX_WIDTH, Math.ceil((OCR_HEIGHT * w) / h)));
-      const pixels = resample(image, width, OCR_HEIGHT, x0, y0, w, h);
-      return { index, width, tensorWidth: Math.max(OCR_MIN_WIDTH, width), pixels, isWholeText: crop.isWholeText };
-    });
-    const out = new Array<TextRead>(crops.length);
-    const groups = new Map<number, typeof prepared>();
-    prepared.forEach(p => groups.set(p.tensorWidth, [...(groups.get(p.tensorWidth) ?? []), p]));
-    for (const [tensorWidth, group] of groups) {
-      const plane = OCR_HEIGHT * tensorWidth;
-      const input = new Float32Array(group.length * 3 * plane);
-      group.forEach((crop, b) => {
-        const base = b * 3 * plane;
-        for (let y = 0; y < OCR_HEIGHT; y++) for (let x = 0; x < crop.width; x++) for (let c = 0; c < 3; c++) {
-          // BGR, from -1 to 1, padded with zeros up to the tensor width.
-          input[base + c * plane + y * tensorWidth + x] = crop.pixels[(y * crop.width + x) * 3 + 2 - c] / 127.5 - 1;
-        }
-      });
-      const x = new this.ort.Tensor('float32', input, [group.length, 3, OCR_HEIGHT, tensorWidth]);
-      const result = await this.recognizer.run({ [this.recognizer.inputNames[0]]: x });
-      const output = result[this.recognizer.outputNames[0]];
-      const steps = Number(output.dims[1]), symbols = Number(output.dims[2]);
-      const scores = output.data as Float32Array;
-      group.forEach((crop, b) => {
-        out[crop.index] = decodeCtc(this.alphabet, scores, b * steps * symbols, steps, symbols, crop.isWholeText);
       });
     }
     return out;

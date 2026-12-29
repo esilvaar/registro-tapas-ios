@@ -5,13 +5,16 @@ Versión para iPhone de la app Android **"Registro de tapas"** (`~/AndroidStudio
 - **Envasado y Tapado:** fotografía la etiqueta de la caja (o elige una foto de la **galería**) y la lee **en el propio
   iPhone**, sin servidor (YOLO11n + PaddleOCR, los mismos modelos y umbrales que el Zebra). Llena O/P, lote, fecha de
   elaboración y caja; el operario completa el control y guarda.
-- **Preforma:** escanea el código de barras del pallet con la cámara. Por ahora los datos son **de prueba**
-  (`PreformSimulator`), igual que en Android. Las listas vienen de la hoja "Listas".
-- **Preforma por etiqueta:** el mismo formulario de Preforma, pero se llena con una foto de la etiqueta del pallet
-  (cámara o galería). El modelo de IA que la leerá **aún no existe**: mientras tanto la foto queda en pantalla y los datos
-  se escriben a mano. El contrato del lector futuro está en `src/reader/preformLabelReader.ts`.
-- **Registros:** consulta, anula y restaura en las hojas `tapado` y `preformula`.
-- Guarda en la **misma planilla de Google** y con el mismo Apps Script, que no cambia. "Guardar" responde al instante: el
+- **Preforma:** "Reconocer" lee la etiqueta del pallet con una foto (cámara o galería) y llena formato, fecha de materia
+  prima, resina, lote y cantidad; "Escanear código" lee el código de barras, que trae solo el número del pallet (SSCC).
+  Se pueden usar en cualquier orden. Un código distinto al ya leído es otro pallet: limpia el formulario y avisa. El FIFO no
+  está en la etiqueta y se escribe a mano.
+  - Los valores se traducen a las opciones de la hoja "Listas" ("RC78" → "Jade RC78"). Si la opción no existe, la casilla
+    queda vacía con el aviso "agrégalo a la hoja Listas". Las listas se leen al abrir la pantalla: después de agregar una
+    opción, cierra y vuelve a abrir la app.
+  - "Revisar" marca lo que el lector no leyó o leyó con dudas, hasta que se cambia el valor.
+- **Registros:** consulta las hojas `tapado` y `preforma`. Un registro equivocado se corrige en la planilla.
+- Guarda en la **misma planilla de Google** y con el mismo Apps Script, que debe estar en la **versión 4**. "Guardar" responde al instante: el
   registro queda en una cola en el teléfono (`cola.json`) y se envía en segundo plano, con reintentos si no hay red.
 - La URL y la clave de la planilla no van en la app. Se configuran una vez en el teléfono, a mano o leyendo un QR con la
   cámara, y se guardan en el **Llavero de iOS**.
@@ -37,7 +40,8 @@ Versión para iPhone de la app Android **"Registro de tapas"** (`~/AndroidStudio
 4. La primera vez se abre el diálogo **Planilla**: pega la URL del Web App (`https://script.google.com/macros/s/…/exec`)
    y la clave (menú de la planilla "Registro de tapas › Ver clave de acceso"), o léelas desde un QR.
 
-Al abrirse, la app carga el lector en unos segundos ("Preparando el lector…"). Cada etiqueta tarda ~2 s.
+Al abrirse, la app carga el lector en unos segundos ("Preparando el lector…"). Cada etiqueta de tapas tarda ~2 s.
+El modelo de preforma (10,9 MB) se carga recién al abrir esa pantalla.
 
 ### Limitaciones de Expo Go
 
@@ -73,7 +77,7 @@ funcionen con iOS 27: si iloader falla, prueba Impactor cuando publique una vers
 ## Comandos
 
 ```bash
-npm test                 # pruebas en el PC: lector con 5 fotos reales (onnxruntime-node), cola, URL, validación
+npm test                 # pruebas en el PC: lectores con fotos reales (onnxruntime-node), votación, listas, formulario, cola
 npm run typecheck        # TypeScript de la app (y `npx tsc --noEmit -p test` para las pruebas)
 npx expo lint
 npm run build:reader     # rearma la página del lector (también corre solo después de npm install)
@@ -81,39 +85,58 @@ npm run build:reader     # rearma la página del lector (también corre solo des
 
 Para probar el lector del WebView en un navegador del PC, sirve la carpeta del proyecto (por ejemplo
 `python3 -m http.server 8790 --bind 127.0.0.1`) y abre `http://localhost:8790/test/harness/index.html`. Esa página
-hace lo mismo que la app: manda el WebAssembly, los modelos y una foto en trozos base64 a la página del lector.
+hace lo mismo que la app: manda el WebAssembly, los modelos y una foto en trozos base64 a la página del lector. Incluye las fotos de preforma.
+
+Las fotos de etiquetas de preforma (`test/preform_labels/`) muestran datos reales y no se suben al repositorio. Sin ellas,
+sus 5 pruebas se omiten; en otro PC se copian desde el proyecto Android (`app/src/test/resources/preform_labels/` y
+`app/src/sharedTest/assets/preform_labels/`).
 
 ## Arquitectura
 
 Código en `src/`, con las mismas capas que la app Android:
 
 - `domain/`: campos (`fields.ts`), formatos y fechas (`fieldFormat.ts`), validación de formularios
-  (`formValidation.ts`) y datos de prueba de Preforma (`preformSimulator.ts`).
+  (`formValidation.ts`), opciones de la hoja Listas (`optionLists.ts`) y reglas del formulario de Preforma: foto, código,
+  otro pallet y "Revisar" (`preformEntry.ts`).
 - `reader/`: TypeScript puro, que se prueba en el PC. Es un port directo de `reader/*.kt`: `labelReader.ts`
   (detección, ajuste de perspectiva con Levenberg–Marquardt en `perspectiveFitter.ts`, enderezado a 1000×960,
   PaddleOCR por lotes, lecturas con márgenes 0 y 0,006 y desempate con 0,003 en `textProcessing.ts`).
+  - `textRecognizer.ts` es PaddleOCR; los dos lectores comparten la misma sesión para no gastar memoria de más.
+  - **Preforma:** `preformCornerDetector.ts` (YOLO11n-pose, 4 esquinas) y `preformLabelEngine.ts` (enderezado a 1000×1960 y
+    lectura de cada campo a 3 alturas; si no coinciden, 6 más). `preformTextProcessing.ts` limpia el texto y vota: un valor es
+    confiable si coinciden al menos 2 lecturas, una con confianza > 0,5, y ningún otro valor empata.
+    `preformLabelReader.ts` es lo que usa la pantalla.
+  - `onDemandModel.ts` carga el modelo de preforma cuando se necesita y otra vez si iOS reinicia el WebView. Si iOS lo cierra
+    dos veces durante la carga, se detiene y muestra "Reintentar".
   - `webview/entry.ts` corre dentro del WebView con `onnxruntime-web`. `scripts/build-reader.mjs` lo empaqueta con
     esbuild en `readerHtml.generated.ts` y copia `ort-wasm-simd-threaded.wasm` a `assets/reader/`.
-  - `readerBridge.tsx` es el lado React Native. Al abrir, manda al WebView el WebAssembly y los modelos (en trozos de
+  - `readerBridge.tsx` es el lado React Native. Al abrir, manda al WebView el WebAssembly y los modelos de tapas (en trozos de
     512 KB base64); después manda una foto por lectura. Si iOS mata el proceso del WebView, lo recarga.
 - `data/`:
-  - `appsScriptClient.ts` (GET `estado/listas/listar/duplicado`, POST `guardar/anular/restaurar`, todo con `clave`).
+  - `appsScriptClient.ts` (GET `estado/listas/listar/duplicado`, POST `guardar`, todo con `clave`).
   - `records.ts` (modelos y JSON; las claves son las columnas de la planilla).
   - `sheetUrlPolicy.ts` (solo `https://script.google.com/macros/…/exec`).
-  - `submissionQueue.ts` (cola con reintentos y espera creciente hasta 2 min).
+  - `submissionQueue.ts` (cola con reintentos y espera creciente hasta 2 min; lo guardado como `preformula` se envía a `preforma`).
   - `deviceStorage.ts` (AsyncStorage, Llavero y `cola.json` con expo-file-system).
   - `services.ts` arma las piezas.
 - `app/`: rutas de **Expo Router** (cada archivo es una pantalla). `_layout.tsx` carga la configuración, monta el lector
   oculto, el estado global y la cámara; `(tabs)/_layout.tsx` define las pestañas (Inicio, Envasado, Preforma,
-  Preforma por etiqueta, Registros). Las pestañas conservan su formulario al cambiar de sección, y el botón atrás de
+  Registros). Las pestañas conservan su formulario al cambiar de sección, y el botón atrás de
   Android vuelve a Inicio. Cada ruta exporta un `ErrorBoundary` (`ui/ErrorScreen.tsx`).
 - `ui/`: pantallas, controles y estado. `AppContext.tsx` separa el estado en tres contextos (operario, planilla y
   acciones de la interfaz), y `statusMessage.ts` guarda la línea de estado fuera de React para no redibujar todo.
   `ScreenLayout.tsx` es el marco común de las pantallas; Registros usa `FlatList` con carga de páginas al llegar al final.
-  `PreformForm.tsx` es el formulario de preforma que comparten las dos pantallas de Preforma. Los estilos dependen del
+  `PreformScreen.tsx` tiene los botones y la lectura de Preforma, y `PreformForm.tsx` su formulario. Los estilos dependen del
   tema con `useThemedStyles` (`theme.ts`) y los íconos son de `@expo/vector-icons`. La cámara (`CameraModal.tsx`,
   expo-camera) y la galería (`components/photos.tsx`, expo-image-picker) entregan la foto reducida a 2400 px.
 
 Lo que es contrato con la planilla o con los datos guardados está en español y no se cambia: claves JSON de la API, hojas
-`tapado`/`preformula`, `cola.json` con `hoja`/`registro` y las clases del modelo (`etiqueta`, `op`, `lote`…). Los modelos
+`tapado`/`preforma`, `cola.json` con `hoja`/`registro` y las clases del modelo (`etiqueta`, `op`, `lote`…). Los modelos
 están en `assets/models/` y son copia de los del proyecto Android. Si cambian allá, hay que copiarlos aquí.
+
+## Falta probar en el iPhone
+
+- **Cámara:** que la guía vertical encuadre bien la etiqueta y que se lea con la luz y la distancia reales.
+- **Tiempo:** cuánto tarda la primera carga del modelo de preforma y cada lectura (el tiempo aparece al terminar).
+- **Memoria:** leer varias etiquetas seguidas de tapas y de preforma, y volver a la app después de usar otras, sin que iOS
+  cierre el lector.

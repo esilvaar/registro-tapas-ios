@@ -1,21 +1,24 @@
 import { INSPECTION_OUT_OF_SPEC, LabelField, PreformField } from '../domain/fields';
-import { DEFAULT_OPTION_LISTS, OptionLists } from '../domain/preformSimulator';
+import { DEFAULT_OPTION_LISTS, OptionLists } from '../domain/optionLists';
 
 /**
  * Models of the spreadsheet and their translation to and from the JSON of the Apps Script API.
  * The JSON keys are the column keys of the spreadsheet (apps_script/Code.js): do not change them.
  */
 
-/** Sheets of the spreadsheet, as the Apps Script API names them. "preformula" stays to keep the sheet working. */
-export const Sheet = { CAPPING: 'tapado', PREFORM: 'preformula' } as const;
+/** Sheets of the spreadsheet, as the Apps Script API (version 4) names them. */
+export const Sheet = { CAPPING: 'tapado', PREFORM: 'preforma' } as const;
 export type SheetKey = (typeof Sheet)[keyof typeof Sheet];
+
+/** Sheet keys of older versions that may still be in the queue of a phone (cola.json). */
+const RENAMED_SHEETS: Record<string, string> = { preformula: Sheet.PREFORM };
+export const currentSheetKey = (key: string): string => RENAMED_SHEETS[key] ?? key;
 
 export type Json = Record<string, unknown>;
 
 export const Key = {
   ID: 'id',
   REGISTERED_AT: 'registrado',
-  DEVICE: 'equipo',
   LOT: 'lote',
   BOX: 'caja',
   PROCESS_DATE: 'fecha_proceso',
@@ -31,8 +34,6 @@ export const Key = {
   PRODUCT_FORMAT: 'formato_producir',
   INSPECTION: 'inspeccion',
   NOTES: 'observaciones',
-  SCANNED: 'escaneado',
-  CORRECTED: 'corregidos',
   BARCODE: 'codigo_barras',
 } as const;
 
@@ -70,7 +71,7 @@ export interface PreformRecord {
 export const isCappingCompliant = (r: CappingRecord) => r.isAromaOk && r.isAppearanceOk;
 export const isPreformCompliant = (r: PreformRecord) => r.inspection.toLowerCase() !== INSPECTION_OUT_OF_SPEC.toLowerCase();
 
-/** New packaging and capping record, before it gets its ID, timestamp and device. */
+/** New packaging and capping record, before it gets its ID and timestamp. */
 export interface CappingDraft {
   processDate: string;
   cappingTime: string;
@@ -82,11 +83,9 @@ export interface CappingDraft {
   isAppearanceOk: boolean;
   shift: string;
   operator: string;
-  isScanned: boolean;
-  correctedFields: string[];
 }
 
-/** New preform load record, before it gets its ID, timestamp and device. */
+/** New preform load record, before it gets its ID and timestamp. */
 export interface PreformDraft {
   loadDate: string;
   loadTime: string;
@@ -98,7 +97,6 @@ export interface PreformDraft {
   inspection: string;
   notes: string;
   barcode: string;
-  correctedFields: string[];
 }
 
 export interface Page<T> {
@@ -166,7 +164,6 @@ export function cappingToJson(d: CappingDraft): Json {
     [LabelField.ORDER]: d.order, [Key.LOT]: d.lot, [Key.PRODUCTION_DATE]: d.productionDate, [Key.BOX]: d.box,
     [Key.AROMA_OK]: d.isAromaOk, [Key.APPEARANCE_OK]: d.isAppearanceOk,
     [Key.SHIFT]: d.shift, [Key.CAPPING_OPERATOR]: d.operator,
-    [Key.SCANNED]: d.isScanned, [Key.CORRECTED]: d.correctedFields,
   };
 }
 
@@ -177,8 +174,7 @@ export function preformToJson(d: PreformDraft): Json {
     ...d.fields,
     [PreformField.QUANTITY]: d.quantity,
     [Key.INSPECTION]: d.inspection, [Key.NOTES]: d.notes,
-    [Key.BARCODE]: d.barcode, [Key.SCANNED]: d.barcode !== '',
-    [Key.CORRECTED]: d.correctedFields,
+    [Key.BARCODE]: d.barcode,
   };
 }
 

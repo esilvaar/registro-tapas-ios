@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseResponse, RecordUploader } from '../src/data/appsScriptClient';
-import { Json, SaveResult, SheetApiError } from '../src/data/records';
+import { AppsScriptClient, parseResponse, RecordUploader } from '../src/data/appsScriptClient';
+import { Json, preformToJson, SaveResult, Sheet, SheetApiError } from '../src/data/records';
 import { isTrustedRedirect, isWebAppUrl, parseQr } from '../src/data/sheetUrlPolicy';
 import { QueueItem, QueueStorage, SubmissionQueue } from '../src/data/submissionQueue';
 import { isValidDate } from '../src/domain/fieldFormat';
 import { firstCappingProblem } from '../src/domain/formValidation';
-import { simulatePreform, DEFAULT_OPTION_LISTS } from '../src/domain/preformSimulator';
 
 const WEB_APP = 'https://script.google.com/macros/s/abc/exec';
 
@@ -20,9 +19,11 @@ class MemoryStorage implements QueueStorage {
 class FakeUploader implements RecordUploader {
   isReady = true;
   calls = 0;
+  sheets: string[] = [];
   constructor(private readonly answer: (records: Json[]) => SaveResult | Error) {}
-  async save(_sheet: string, records: Json[]): Promise<SaveResult> {
+  async save(sheet: string, records: Json[]): Promise<SaveResult> {
     this.calls++;
+    this.sheets.push(sheet);
     const result = this.answer(records);
     if (result instanceof Error) throw result;
     return result;
@@ -33,7 +34,7 @@ const acceptAll = (records: Json[]) => ({ saved: new Set(records.map(r => String
 
 function makeQueue(uploader: RecordUploader, storage = new MemoryStorage()) {
   let n = 0;
-  return new SubmissionQueue({ storage, uploader, deviceName: 'iPhone', newId: () => `id-${n++}`, now: () => 'T', sleep: () => new Promise(() => undefined) });
+  return new SubmissionQueue({ storage, uploader, newId: () => `id-${n++}`, now: () => 'T', sleep: () => new Promise(() => undefined) });
 }
 
 test('test__isWebAppUrl__appsScriptExecUrl__shouldAccept', () => {
@@ -116,17 +117,6 @@ test('test__firstCappingProblem__badLot__shouldPointToTheLot', () => {
   assert.equal(problem?.field, 'lote');
 });
 
-test('test__simulatePreform__sameCode__shouldGiveTheSameData', () => {
-  // Arrange
-  const code = '7801234567890';
-
-  // Act
-  const first = simulatePreform(code, DEFAULT_OPTION_LISTS);
-
-  // Assert
-  assert.deepEqual(simulatePreform(code, DEFAULT_OPTION_LISTS), first);
-});
-
 test('test__parseResponse__htmlPage__shouldExplainThePublishing', () => {
   // Arrange
   const body = '<html><body>Sign in</body></html>';
@@ -186,7 +176,7 @@ test('test__sendPendingOnce__rejectedRecord__shouldDropItAndReportWhy', async ()
   assert.equal(queue.getState().lastError, 'Un registro fue rechazado: lote inválido');
 });
 
-test('test__add__newRecord__shouldStampIdTimeAndDevice', () => {
+test('test__add__newRecord__shouldStampIdAndTime', () => {
   // Arrange
   const queue = makeQueue(new FakeUploader(acceptAll));
 
@@ -194,7 +184,7 @@ test('test__add__newRecord__shouldStampIdTimeAndDevice', () => {
   const record = queue.add('tapado', { lote: '1' });
 
   // Assert
-  assert.deepEqual([record.id, record.registrado, record.equipo], ['id-0', 'T', 'iPhone']);
+  assert.deepEqual(record, { lote: '1', id: 'id-0', registrado: 'T' });
 });
 
 test('test__findLatest__twoQueuedBoxes__shouldReturnTheMatchingOne', async () => {
@@ -220,4 +210,87 @@ test('test__constructor__savedQueue__shouldCountThePendingRecords', async () => 
 
   // Assert
   assert.equal(queue.getState().pendingCount, 1);
+});
+
+test('test__sendPendingOnce__recordQueuedAsPreformula__shouldSendItToPreforma', async () => {
+  // Arrange
+  const storage = new MemoryStorage([{ hoja: 'preformula', registro: { id: 'old', lote: '7500013887' } }]);
+  const uploader = new FakeUploader(acceptAll);
+  const queue = makeQueue(uploader, storage);
+
+  // Act
+  await queue.sendPendingOnce();
+
+  // Assert
+  assert.deepEqual(uploader.sheets, ['preforma']);
+});
+
+test('test__sendPendingOnce__recordQueuedAsPreformula__shouldKeepItsIdAndData', async () => {
+  // Arrange
+  const storage = new MemoryStorage([{ hoja: 'preformula', registro: { id: 'old', lote: '7500013887' } }]);
+  let sent: Json[] = [];
+  const queue = makeQueue(new FakeUploader(records => { sent = records; return acceptAll(records); }), storage);
+
+  // Act
+  await queue.sendPendingOnce();
+
+  // Assert
+  assert.deepEqual(sent, [{ id: 'old', lote: '7500013887' }]);
+});
+
+test('test__sendPendingOnce__preformulaWithoutConnection__shouldStayInTheQueue', async () => {
+  // Arrange
+  const storage = new MemoryStorage([{ hoja: 'preformula', registro: { id: 'old', lote: '7500013887' } }]);
+  const queue = makeQueue(new FakeUploader(() => new SheetApiError('No hay conexión con la planilla.')), storage);
+
+  // Act
+  await queue.sendPendingOnce().catch(() => undefined);
+
+  // Assert
+  assert.equal(queue.getState().pendingCount, 1);
+});
+
+test('test__sendPendingOnce__oldAndNewPreformRecords__shouldGoInOneBatch', async () => {
+  // Arrange
+  const storage = new MemoryStorage([{ hoja: 'preformula', registro: { id: 'old', lote: '7500013887' } }]);
+  const uploader = new FakeUploader(acceptAll);
+  const queue = makeQueue(uploader, storage);
+  await queue.enqueue(Sheet.PREFORM, { id: 'new' });
+
+  // Act
+  await queue.sendPendingOnce();
+
+  // Assert
+  assert.equal(uploader.calls, 1);
+});
+
+test('test__preformToJson__completeDraft__shouldOnlySendTheColumnsOfVersion4', () => {
+  // Arrange
+  const draft = {
+    loadDate: '2026-12-29', loadTime: '10:00', operator: 'Ana', shift: 'A', productFormat: 'Pera',
+    fields: { formato_preforma: '37 Clear', fecha_mp: '', resina: 'Jade RC78', fifo: '', lote: '', cantidad: '7390' },
+    quantity: 7390, inspection: 'Dentro', notes: '', barcode: '1',
+  };
+
+  // Act
+  const keys = Object.keys(preformToJson(draft)).sort();
+
+  // Assert
+  assert.deepEqual(keys, ['cantidad', 'codigo_barras', 'fecha_carga', 'fecha_mp', 'fifo', 'formato_preforma', 'formato_producir',
+    'hora_carga', 'inspeccion', 'lote', 'observaciones', 'operador', 'resina', 'turno']);
+});
+
+test('test__listPreforms__version4__shouldAskForTheSheetPreforma', async () => {
+  // Arrange
+  let asked = '';
+  const client = new AppsScriptClient(() => ({ url: WEB_APP, key: 'k' }), async url => {
+    asked = url;
+    return new Response(JSON.stringify({ ok: true, count: 0, results: [] }));
+  });
+
+  // Act
+  await client.listPreforms({ from: '', to: '', shift: '', query: '' });
+
+  // Assert
+  assert.equal(new URL(asked).searchParams.get('hoja'), 'preforma');
 });

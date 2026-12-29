@@ -1,26 +1,28 @@
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { TextInputInstance, View } from 'react-native';
 import { INSPECTION_OUT_OF_SPEC, PREFORM_FIELDS, PREFORM_NAMES, PreformField } from '../../domain/fields';
-import { isValidPreformField, LocalDates } from '../../domain/fieldFormat';
+import { LocalDates } from '../../domain/fieldFormat';
 import { firstPreformProblem } from '../../domain/formValidation';
-import { OptionListKey, OptionLists } from '../../domain/preformSimulator';
+import { OptionListKey, optionListOf, OptionLists } from '../../domain/optionLists';
+import {
+  barcodeMessage, EMPTY_ENTRY, isAnotherPallet, labelMessage, needsReview, optionNotice, withBarcode, withLabel, withValue,
+} from '../../domain/preformEntry';
 import { OptionListStore, Prefs } from '../../data/deviceStorage';
 import { optionListsFromJson, preformToJson, Sheet } from '../../data/records';
 import { gateway, prefs, queue } from '../../data/services';
+import { PREFORM_LABEL_HEIGHT } from '../../reader/preformLabelEngine';
+import type { PreformLabelReading } from '../../reader/preformLabelReader';
 import { useOperator } from '../AppContext';
 import {
-  AppCard, AppTextField, DropdownField, FormActions, Option, SectionTitle, SegmentedControl, ShiftControl,
+  AppCard, AppTextField, DropdownField, FormActions, Option, RequiredChoice, SectionTitle, ShiftControl,
 } from '../components/controls';
 import { DateField, TimeField } from '../components/dateFields';
 import { useScrollToTop } from '../ScreenLayout';
 import { notify } from '../statusMessage';
 
-// The preform form, shared by "Preforma" (pallet barcode) and "Preforma por etiqueta" (label photo).
-// Both save the same record in the same sheet.
+// The form of the Preforma screen. What it knows about the pallet is in domain/preformEntry.ts.
 
-/** Preform fields chosen from a list of the "Listas" sheet. */
-const OPTION_LIST_OF: Record<string, string> = { [PreformField.FORMAT]: OptionListKey.PREFORMS, [PreformField.RESIN]: OptionListKey.RESINS };
-export const asOptions = (list: string[]): Option[] => list.map(v => [v, v]);
+const asOptions = (list: string[]): Option[] => list.map(v => [v, v]);
 
 function placeholderFor(field: string): string {
   if (field === PreformField.RAW_MATERIAL_DATE) return 'dd-mm-aaaa';
@@ -41,22 +43,14 @@ export function useOptionLists(): OptionLists {
   return lists;
 }
 
-/** Where the data of the form came from, if it was read and not typed. */
-export interface PreformReading {
-  values: Record<string, string>;
-  /** Pallet barcode; empty when the data came from a label photo. */
-  barcode: string;
-  /** Fields the reader doubted: marked "Revisar" while the operator does not change them. */
-  doubtful?: string[];
-}
-
 export type PreformFormState = ReturnType<typeof usePreformForm>;
 
 export function usePreformForm(lists: OptionLists) {
   const { operator, updateOperator } = useOperator();
   const scrollToTop = useScrollToTop();
-  const [reading, setReading] = useState<PreformReading | null>(null);
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [entry, setEntry] = useState(EMPTY_ENTRY);
+  /** Straightened label of the last photo, as a data URL. */
+  const [labelImage, setLabelImage] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [loadDate, setLoadDate] = useState(LocalDates.today());
   const [loadTime, setLoadTime] = useState(LocalDates.currentTime());
@@ -66,23 +60,30 @@ export function usePreformForm(lists: OptionLists) {
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
   const inputs = useRef<Record<string, TextInputInstance | null>>({});
+  const { values } = entry;
 
-  const resetControls = () => { setInspection(null); setNotes(''); setError(''); setSubmitted(false); };
-  const clear = () => { setReading(null); setValues({}); setLoadTime(LocalDates.currentTime()); resetControls(); };
+  /** Leaves the form ready for the next pallet (date, shift, format and operator are kept). */
+  const clear = () => {
+    setEntry(EMPTY_ENTRY); setLabelImage(null); setLoadTime(LocalDates.currentTime());
+    setInspection(null); setNotes(''); setError(''); setSubmitted(false);
+  };
+  const stampLoad = () => { setLoadDate(LocalDates.today()); setLoadTime(LocalDates.currentTime()); };
 
-  /** Puts the data that was read in the form; every field stays editable. */
-  const fill = (next: PreformReading) => {
-    setReading(next); setValues(next.values);
-    setLoadDate(LocalDates.today()); setLoadTime(LocalDates.currentTime());
-    resetControls();
+  /** The code only adds itself, unless it is the one of another pallet. */
+  const applyBarcode = (code: string, symbology: string) => {
+    if (isAnotherPallet(entry, code)) clear();
+    setEntry(withBarcode(entry, code, symbology));
+    stampLoad();
+    notify(barcodeMessage(entry, code));
   };
 
-  /** An empty field is not marked until saving is attempted; a badly written or doubtful one is marked at once. */
-  const needsReview = (k: string) => {
-    const value = values[k] ?? '';
-    const invalid = !isValidPreformField(k, value.trim()) && (submitted || value.trim() !== '');
-    const doubtful = !!reading?.doubtful?.includes(k) && value === reading.values[k];
-    return invalid || doubtful;
+  const applyLabel = (reading: PreformLabelReading) => {
+    const next = withLabel(entry, reading.fields, lists);
+    setEntry(next);
+    setLabelImage(reading.rectifiedImage);
+    setError('');
+    stampLoad();
+    notify(labelMessage(next, reading.totalMs));
   };
 
   const save = () => {
@@ -92,8 +93,7 @@ export function usePreformForm(lists: OptionLists) {
     const fields = Object.fromEntries(PREFORM_FIELDS.map(k => [k, (values[k] ?? '').trim()]));
     queue.add(Sheet.PREFORM, preformToJson({
       loadDate, loadTime, operator: operator.trim(), shift, productFormat, fields,
-      quantity: Number(fields[PreformField.QUANTITY]), inspection: inspection ?? '', notes: notes.trim(), barcode: reading?.barcode ?? '',
-      correctedFields: reading ? PREFORM_FIELDS.filter(k => fields[k] !== (reading.values[k] ?? '')) : [],
+      quantity: Number(fields[PreformField.QUANTITY]), inspection: inspection ?? '', notes: notes.trim(), barcode: entry.barcode,
     }));
     clear();
     scrollToTop();
@@ -101,26 +101,30 @@ export function usePreformForm(lists: OptionLists) {
   };
 
   return {
-    lists, reading, values, loadDate, loadTime, shift, productFormat, inspection, notes, error, inputs, operator,
-    setValue: (k: string) => (t: string) => setValues(old => ({ ...old, [k]: t })),
+    lists, entry, labelImage, submitted, loadDate, loadTime, shift, productFormat, inspection, notes, error, inputs, operator,
+    setValue: (k: string) => (t: string) => setEntry(old => withValue(old, k, t)),
     setLoadDate, setLoadTime, setInspection, setNotes, updateOperator,
     setShift: (v: string) => { setShiftState(v); prefs.putString(Prefs.SHIFT, v); },
     setProductFormat: (v: string) => { setProductFormatState(v); prefs.putString(Prefs.PRODUCT_FORMAT, v); },
-    needsReview, fill, clear, save, scrollToTop,
+    needsReview: (k: string) => needsReview(entry, k, submitted),
+    applyBarcode, applyLabel, clear, save, scrollToTop,
   };
 }
 
-/** The card with every preform field. [children] goes at its top (what was read: barcode, photo…). */
-export function PreformFormCard({ form, children, clearedMessage }: { form: PreformFormState; children?: ReactNode; clearedMessage: string }) {
-  const { lists, values } = form;
+/** The card with every preform field. [children] goes at its top (what was read: barcode and label). */
+export function PreformFormCard({ form, children, busy, onClear }: { form: PreformFormState; children?: ReactNode; busy: boolean; onClear: () => void }) {
+  const { lists, entry, labelImage } = form;
+  const cropOf = (k: string) => (labelImage && entry.readings?.[k]
+    ? { image: labelImage, box: entry.readings[k].box, imageHeight: PREFORM_LABEL_HEIGHT } : null);
   return (
     <AppCard style={{ marginBottom: 24 }}>
       <SectionTitle title="Datos de la preforma" first />
       {children}
-      {PREFORM_FIELDS.map(k => OPTION_LIST_OF[k] ? (
-        <DropdownField key={k} label={PREFORM_NAMES[k]} options={asOptions(lists[OPTION_LIST_OF[k]])} value={values[k] ?? ''} onChange={form.setValue(k)} />
+      {PREFORM_FIELDS.map(k => optionListOf(k) ? (
+        <DropdownField key={k} label={PREFORM_NAMES[k]} options={asOptions(lists[optionListOf(k) ?? ''])} value={entry.values[k] ?? ''}
+          onChange={form.setValue(k)} needsReview={form.needsReview(k)} notice={optionNotice(entry, k)} />
       ) : (
-        <AppTextField key={k} label={PREFORM_NAMES[k]} value={values[k] ?? ''} onChange={form.setValue(k)} needsReview={form.needsReview(k)}
+        <AppTextField key={k} label={PREFORM_NAMES[k]} value={entry.values[k] ?? ''} onChange={form.setValue(k)} needsReview={form.needsReview(k)} crop={cropOf(k)}
           numeric={k !== PreformField.RAW_MATERIAL_DATE} placeholder={placeholderFor(k)} registerInput={input => { form.inputs.current[k] = input; }} />
       ))}
       <SectionTitle title="Carga" />
@@ -130,14 +134,13 @@ export function PreformFormCard({ form, children, clearedMessage }: { form: Pref
       </View>
       <DropdownField label="Formato a producir" options={asOptions(lists[OptionListKey.PRODUCT_FORMATS])} value={form.productFormat}
         onChange={form.setProductFormat} />
-      <SegmentedControl label="Prueba de inspección" options={asOptions(lists[OptionListKey.INSPECTION])} value={form.inspection}
+      <RequiredChoice label="Prueba de inspección" options={asOptions(lists[OptionListKey.INSPECTION])} value={form.inspection} isMissing={form.submitted}
         onChange={form.setInspection} isNegative={v => v.toLowerCase() === INSPECTION_OUT_OF_SPEC.toLowerCase()} />
       <AppTextField label="Observaciones" value={form.notes} onChange={form.setNotes} placeholder="Opcional (ej. SALDO)" maxLength={200} />
       <SectionTitle title="Responsable" />
       <DropdownField label="Operador" options={asOptions(lists[OptionListKey.OPERATORS])} value={form.operator.trim()} onChange={form.updateOperator} />
-      <ShiftControl value={form.shift} onChange={form.setShift} />
-      <FormActions error={form.error} onSave={form.save}
-        onClear={() => { form.clear(); form.scrollToTop(); notify(clearedMessage); }} />
+      <ShiftControl value={form.shift} onChange={form.setShift} isMissing={form.submitted} />
+      <FormActions error={form.error} onSave={form.save} onClear={onClear} enabled={!busy} />
     </AppCard>
   );
 }

@@ -1,11 +1,12 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useRef, useState } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUi } from '../AppContext';
 import type { IconName } from '../Navigation';
 import { notify } from '../statusMessage';
 import { Palette, useColors, useThemedStyles } from '../theme';
+import type { LabelGuide } from './CameraModal';
 import { pickPhotoFromGallery } from './photoProcessing';
 
 const makeStyles = (c: Palette) => StyleSheet.create({
@@ -48,22 +49,28 @@ function SourceOption({ icon, title, hint, onPress }: { icon: IconName; title: s
  * One button for the label photo: it opens a sheet to take it with the camera or choose it from the
  * gallery. Both give an upright JPEG base64 to [onPhoto].
  */
-export function PhotoSourceButton({ title, disabled, onPhoto }: { title: string; disabled?: boolean; onPhoto: (base64Jpeg: string) => void }) {
+export function PhotoSourceButton({ title, disabled, guide = 'cap', onPhoto }: {
+  title: string; disabled?: boolean; guide?: LabelGuide; onPhoto: (base64Jpeg: string) => void;
+}) {
   const ui = useUi();
   const c = useColors();
   const s = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const blocked = !!disabled || preparing;
   // iOS presents one modal at a time: the camera or the gallery opens only after this sheet is gone.
   const chosen = useRef<Source | null>(null);
 
   const start = async (source: Source) => {
-    if (source === 'camera') { ui.openCamera({ mode: 'photo', onPhoto }); return; }
+    if (source === 'camera') { ui.openCamera({ mode: 'photo', guide, onPhoto }); return; }
     try {
-      const photo = await pickPhotoFromGallery();
+      const photo = await pickPhotoFromGallery(() => setPreparing(true));
       if (photo) onPhoto(photo);
     } catch (e) {
       notify(`No se pudo abrir la foto: ${e instanceof Error ? e.message : e}`, true);
+    } finally {
+      setPreparing(false);
     }
   };
 
@@ -82,11 +89,11 @@ export function PhotoSourceButton({ title, disabled, onPhoto }: { title: string;
 
   return (
     <>
-      <Pressable accessibilityRole="button" accessibilityState={{ disabled: !!disabled }} accessibilityHint="Abre las opciones: cámara o galería"
-        disabled={disabled} onPress={() => setOpen(true)}
-        style={({ pressed }) => [s.button, { opacity: disabled ? 0.5 : pressed ? 0.8 : 1 }]}>
-        <MaterialCommunityIcons name="camera-outline" size={22} color={c.onPrimary} />
-        <Text style={s.buttonText}>{title}</Text>
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: blocked, busy: preparing }} accessibilityHint="Abre las opciones: cámara o galería"
+        disabled={blocked} onPress={() => setOpen(true)}
+        style={({ pressed }) => [s.button, { opacity: blocked ? 0.5 : pressed ? 0.8 : 1 }]}>
+        {preparing ? <ActivityIndicator color={c.onPrimary} /> : <MaterialCommunityIcons name="camera-outline" size={22} color={c.onPrimary} />}
+        <Text style={s.buttonText}>{preparing ? 'Preparando la foto…' : title}</Text>
       </Pressable>
       <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)} onDismiss={afterClose}>
         <Pressable style={s.backdrop} onPress={() => setOpen(false)} accessibilityLabel="Cerrar" />

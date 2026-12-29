@@ -19,11 +19,12 @@ export async function shrinkPhoto(uri: string, width: number, height: number): P
 
 /**
  * A photo from the phone's gallery, ready for a reader (JPEG base64), or null if the operator cancelled.
- * The system picker needs no permission to choose one photo.
+ * The system picker needs no permission to choose one photo. [onChosen] runs before the photo is reduced.
  */
-export async function pickPhotoFromGallery(): Promise<string | null> {
+export async function pickPhotoFromGallery(onChosen: () => void): Promise<string | null> {
   const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1, allowsMultipleSelection: false });
   const asset = result.canceled ? null : result.assets?.[0];
   if (!asset) return null;
+  onChosen();
   return shrinkPhoto(asset.uri, asset.width, asset.height);
 }

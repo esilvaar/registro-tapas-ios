@@ -44,3 +44,6 @@ yarn-error.*
 build/
 assets/reader/
 src/reader/webview/readerHtml.generated.ts
+
+# photos of real pallet labels: this repository was public, they stay on the PC (their tests are skipped without them)
+test/preform_labels/

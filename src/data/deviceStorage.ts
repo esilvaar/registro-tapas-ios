@@ -4,7 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { SheetConfig } from './appsScriptClient';
 import { optionListsFromJson, Json } from './records';
 import { QueueItem, QueueStorage } from './submissionQueue';
-import { DEFAULT_OPTION_LISTS, OptionLists } from '../domain/preformSimulator';
+import { DEFAULT_OPTION_LISTS, OptionLists } from '../domain/optionLists';
 
 /** Names of the app preferences (the same ones as the Android app). */
 export const Prefs = {

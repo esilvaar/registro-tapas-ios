@@ -75,18 +75,10 @@ export class AppsScriptClient implements RecordUploader {
     return this.listPage(Sheet.PREFORM, filter, offset, preformFromJson);
   }
 
-  /** Latest valid record with that lot and box, or null. */
+  /** Latest record with that lot and box, or null. */
   async findDuplicate(sheet: SheetKey, lot: string, box: string): Promise<Json | null> {
     const json = await this.get({ [ACTION]: 'duplicado', [SHEET]: sheet, [Key.LOT]: lot, [Key.BOX]: box });
     return json.registro && typeof json.registro === 'object' ? (json.registro as Json) : null;
-  }
-
-  async voidRecord(sheet: SheetKey, id: string): Promise<void> {
-    await this.post({ [ACTION]: 'anular', [SHEET]: sheet, [Key.ID]: id });
-  }
-
-  async restoreRecord(sheet: SheetKey, id: string): Promise<void> {
-    await this.post({ [ACTION]: 'restaurar', [SHEET]: sheet, [Key.ID]: id });
   }
 
   async save(sheet: string, records: Json[]): Promise<SaveResult> {

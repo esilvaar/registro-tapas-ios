@@ -1,3 +1,4 @@
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { ReactNode, useState } from 'react';
 import {
   ActivityIndicator, FlatList, Image, Modal, Pressable, StyleSheet, Text, TextInput, TextInputInstance, View, ViewStyle,
@@ -34,6 +35,14 @@ const makeStyles = (c: Palette) => StyleSheet.create({
   segment: { flex: 1, minHeight: 44, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   segmentText: { color: c.text, fontWeight: '700' },
   segmentTextSelected: { color: c.onPrimary },
+  choices: { flexDirection: 'row', gap: 10, marginTop: 6 },
+  choice: {
+    flex: 1, minHeight: 52, borderRadius: 12, borderWidth: 1.5, borderColor: c.muted, backgroundColor: c.surface,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
+  },
+  choiceMissing: { borderColor: c.danger, backgroundColor: c.dangerSoft },
+  choiceText: { color: c.text, fontSize: 16, fontWeight: '700' },
+  required: { color: c.warningText, fontWeight: '700', fontSize: 13 },
   dropdownText: { color: c.text, fontSize: 16 },
   dropdownEmpty: { color: c.muted },
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.35)' },
@@ -116,8 +125,16 @@ export function LoadingBar() {
   return <ActivityIndicator color={c.primary} style={{ marginVertical: 8 }} />;
 }
 
-/** Piece of the rectified label (1000 × 960) behind a field, so the operator can compare. */
-export function LabelCrop({ image, box }: { image: string; box: number[] }) {
+export interface LabelCropSource {
+  /** Rectified label, 1000 pixels wide. */
+  image: string;
+  box: number[];
+  /** Height of the rectified label: 960 for the cap one. */
+  imageHeight?: number;
+}
+
+/** Piece of the rectified label behind a field, so the operator can compare. */
+export function LabelCrop({ image, box, imageHeight = 960 }: LabelCropSource) {
   const s = useThemedStyles(makeStyles);
   const [width, setWidth] = useState(0);
   const [x0, y0, x1, y1] = box;
@@ -125,7 +142,7 @@ export function LabelCrop({ image, box }: { image: string; box: number[] }) {
   return (
     <View onLayout={e => setWidth(e.nativeEvent.layout.width)} style={[s.crop, { height: width ? (y1 - y0) * scale : 0 }]}>
       {width > 0 && (
-        <Image source={{ uri: image }} style={{ position: 'absolute', width: 1000 * scale, height: 960 * scale, left: -x0 * scale, top: -y0 * scale }} />
+        <Image source={{ uri: image }} style={{ position: 'absolute', width: 1000 * scale, height: imageHeight * scale, left: -x0 * scale, top: -y0 * scale }} />
       )}
     </View>
   );
@@ -133,7 +150,7 @@ export function LabelCrop({ image, box }: { image: string; box: number[] }) {
 
 export function AppTextField({ registerInput, ...props }: {
   label: string; value: string; onChange: (value: string) => void; needsReview?: boolean; numeric?: boolean;
-  placeholder?: string; maxLength?: number; secret?: boolean; crop?: { image: string; box: number[] } | null;
+  placeholder?: string; maxLength?: number; secret?: boolean; crop?: LabelCropSource | null;
   registerInput?: (input: TextInputInstance | null) => void;
 }) {
   const c = useColors();
@@ -144,7 +161,7 @@ export function AppTextField({ registerInput, ...props }: {
         <Text style={s.label}>{props.label}</Text>
         {props.needsReview && <Text style={s.review}>Revisar</Text>}
       </View>
-      {props.crop && <LabelCrop image={props.crop.image} box={props.crop.box} />}
+      {props.crop && <LabelCrop {...props.crop} />}
       <TextInput
         ref={registerInput}
         value={props.value}
@@ -167,7 +184,7 @@ export function AppTextField({ registerInput, ...props }: {
 export type Option = [string, string];
 
 export function SegmentedControl(props: {
-  label: string; options: Option[]; value: string | null; onChange: (value: string) => void; isNegative?: (value: string) => boolean;
+  label: string; options: Option[]; value: string | null; onChange: (value: string) => void;
 }) {
   const c = useColors();
   const s = useThemedStyles(makeStyles);
@@ -177,8 +194,7 @@ export function SegmentedControl(props: {
       <View style={s.segments}>
         {props.options.map(([value, text]) => {
           const selected = value === props.value;
-          const negative = props.isNegative?.(value) ?? false;
-          const background = selected ? (negative ? c.danger : c.primary) : 'transparent';
+          const background = selected ? c.primary : 'transparent';
           return (
             <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected }} onPress={() => props.onChange(value)}
               style={[s.segment, { backgroundColor: background }]}>
@@ -191,30 +207,77 @@ export function SegmentedControl(props: {
   );
 }
 
-export function YesNoControl({ label, value, onChange }: { label: string; value: boolean | null; onChange: (v: boolean) => void }) {
+/**
+ * An answer the operator must give: each option is a button with its own circle, and "Obligatorio" stays next
+ * to the name until one is chosen. [isMissing] turns it red after trying to save without it.
+ */
+export function RequiredChoice(props: {
+  label: string; options: Option[]; value: string | null; onChange: (value: string) => void; isMissing?: boolean;
+  isNegative?: (value: string) => boolean;
+}) {
+  const c = useColors();
+  const s = useThemedStyles(makeStyles);
+  const isEmpty = !props.options.some(([value]) => value === props.value);
+  const isMissing = isEmpty && !!props.isMissing;
+  return (
+    <View style={s.field} accessibilityRole="radiogroup" accessibilityLabel={`${props.label}, obligatorio`}>
+      <View style={s.labelRow}>
+        <Text style={s.label}>{props.label}</Text>
+        {isEmpty && <Text style={isMissing ? s.review : s.required}>{isMissing ? 'Falta elegir' : 'Obligatorio'}</Text>}
+      </View>
+      <View style={s.choices}>
+        {props.options.map(([value, text]) => {
+          const selected = value === props.value;
+          const color = props.isNegative?.(value) ? c.danger : c.primary;
+          return (
+            <Pressable key={value} accessibilityRole="radio" accessibilityLabel={`${props.label}: ${text}`} accessibilityState={{ checked: selected }}
+              onPress={() => props.onChange(value)}
+              style={({ pressed }) => [
+                s.choice, isMissing && s.choiceMissing, selected && { backgroundColor: color, borderColor: color }, { opacity: pressed ? 0.7 : 1 },
+              ]}>
+              <MaterialCommunityIcons name={selected ? 'radiobox-marked' : 'radiobox-blank'} size={20} color={selected ? c.onPrimary : c.muted} />
+              <Text style={[s.choiceText, selected && s.segmentTextSelected]}>{text}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+export function YesNoControl({ label, value, onChange, isMissing }: {
+  label: string; value: boolean | null; onChange: (v: boolean) => void; isMissing?: boolean;
+}) {
   const current = value === null ? null : value ? 'si' : 'no';
   return (
-    <SegmentedControl label={label} options={[['si', 'Sí'], ['no', 'No']]} value={current}
+    <RequiredChoice label={label} options={[['si', 'Sí'], ['no', 'No']]} value={current} isMissing={isMissing}
       onChange={v => onChange(v === 'si')} isNegative={v => v === 'no'} />
   );
 }
 
-export function ShiftControl({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  return <SegmentedControl label="Turno" options={SHIFTS.map(s => [s, s])} value={value || null} onChange={onChange} />;
+export function ShiftControl({ value, onChange, isMissing }: { value: string; onChange: (v: string) => void; isMissing?: boolean }) {
+  return <RequiredChoice label="Turno" options={SHIFTS.map(s => [s, s])} value={value || null} onChange={onChange} isMissing={isMissing} />;
 }
 
 /** A list to choose from, in a sheet that slides up. */
-export function DropdownField(props: { label: string; options: Option[]; value: string; onChange: (v: string) => void }) {
+export function DropdownField(props: {
+  label: string; options: Option[]; value: string; onChange: (v: string) => void; needsReview?: boolean; notice?: string | null;
+}) {
   const s = useThemedStyles(makeStyles);
   const [open, setOpen] = useState(false);
   const text = props.options.find(([v]) => v === props.value)?.[1] ?? props.value;
   return (
     <View style={s.field}>
-      <Text style={s.label}>{props.label}</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${props.label}: ${text || 'sin elegir'}`} onPress={() => setOpen(true)}
-        style={[s.input, { justifyContent: 'center' }]}>
+      <View style={s.labelRow}>
+        <Text style={s.label}>{props.label}</Text>
+        {props.needsReview && <Text style={s.review}>Revisar</Text>}
+      </View>
+      <Pressable accessibilityRole="button" onPress={() => setOpen(true)}
+        accessibilityLabel={`${props.label}: ${text || 'sin elegir'}${props.needsReview ? ', revisar' : ''}`}
+        style={[s.input, { justifyContent: 'center' }, props.needsReview && s.inputReview]}>
         <Text style={[s.dropdownText, !text && s.dropdownEmpty]}>{text || 'Elegir…'}</Text>
       </Pressable>
+      {props.notice && <NoticePill text={props.notice} />}
       <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
         <Pressable style={s.backdrop} onPress={() => setOpen(false)} />
         <View style={s.sheet}>

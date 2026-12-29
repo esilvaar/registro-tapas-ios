@@ -6,6 +6,8 @@
 <p>Hace lo mismo que la app: carga la página del lector y le manda el WebAssembly, los modelos y una foto en trozos base64.</p>
 <select id="photo">
   <option>6844</option><option>6845</option><option>6857</option><option>6858</option><option>6859</option>
+  <option value="preform:IMG_115208">Preforma 115208</option><option value="preform:IMG_154716">Preforma 154716</option>
+  <option value="preform:iphone_03">Preforma iphone_03</option><option value="preform:IMG_115818">Preforma 115818</option>
 </select>
 <button id="run" disabled>Leer</button>
 <pre id="out">Cargando…</pre>
@@ -67,10 +69,20 @@ const init = await call({
 out.textContent = `Listo en ${((performance.now() - t0) / 1000).toFixed(1)} s. Clases: ${init.classes.join(', ')}`;
 const run = document.getElementById('run');
 run.disabled = false;
+let preformReady = false;
 run.onclick = async () => {
   out.textContent = 'Leyendo…';
-  const photo = await sendBinary(await bytes(`/test/labels/IMG_${document.getElementById('photo').value}.jpg`));
-  const r = await call({ op: 'read', photo });
+  const [first, preform] = document.getElementById('photo').value.split(':');
+  if (preform && !preformReady) {
+    // As in the app: the preform model goes to the page only when it is first needed.
+    await call({
+      op: 'initPreform', corners: await sendBinary(await bytes('/assets/models/preform_corners.onnx')),
+      layout: await (await fetch('/assets/models/preform_layout.json')).json(),
+    });
+    preformReady = true;
+  }
+  const photo = await sendBinary(await bytes(preform ? `/test/preform_labels/${preform}.jpg` : `/test/labels/IMG_${first}.jpg`));
+  const r = await call({ op: preform ? 'readPreform' : 'read', photo });
   document.getElementById('img').src = r.rectifiedImage ?? '';
   const values = Object.fromEntries(Object.entries(r.fields).map(([k, v]) => [k, v.value + (v.isConfident ? '' : ' (revisar)')]));
   out.textContent = `encontrada=${r.isLabelFound} total=${Math.round(r.totalMs)} ms\n` + JSON.stringify(values, null, 1);

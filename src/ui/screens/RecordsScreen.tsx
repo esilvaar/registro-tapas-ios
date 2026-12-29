@@ -4,7 +4,7 @@ import { SHIFTS } from '../../domain/fields';
 import { LocalDates } from '../../domain/fieldFormat';
 import { Prefs } from '../../data/deviceStorage';
 import {
-  CappingRecord, isCappingCompliant, isPreformCompliant, Page, PreformRecord, RecordFilter, Sheet, SheetApiError, SheetKey,
+  CappingRecord, isCappingCompliant, isPreformCompliant, Page, PreformRecord, RecordFilter, SheetApiError,
 } from '../../data/records';
 import { gateway, prefs, queue } from '../../data/services';
 import { useSheet, useUi } from '../AppContext';
@@ -21,14 +21,13 @@ const SEARCH_WAIT_MS = 400;
 const thousands = new Intl.NumberFormat('es-CL');
 
 interface ListSource<T> {
-  sheet: SheetKey;
   fetch: (filter: RecordFilter, offset: number) => Promise<Page<T>>;
   idOf: (record: T) => string;
 }
 
 const errorText = (e: unknown) => (e instanceof SheetApiError ? e.message : 'Error');
 
-/** Listing of one sheet with its filters, paging, void and undo (RecordListViewModel.kt). */
+/** Listing of one sheet with its filters and paging (RecordListViewModel.kt). A wrong record is fixed in the spreadsheet. */
 function useRecordList<T>(source: ListSource<T>) {
   const [query, setQuery] = useState('');
   const [from, setFrom] = useState(LocalDates.daysAgo(6)); // the last 7 days
@@ -37,7 +36,6 @@ function useRecordList<T>(source: ListSource<T>) {
   const [page, setPage] = useState<Page<T>>({ count: 0, items: [] });
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [lastVoided, setLastVoided] = useState<T | null>(null);
   const generation = useRef(0);
   const fetchingMore = useRef(false);
   const { deliveredBatches } = useSyncExternalStore(queue.subscribe, queue.getState);
@@ -63,7 +61,7 @@ function useRecordList<T>(source: ListSource<T>) {
 
   const run = (block: () => Promise<void>) => block().catch(e => notify(errorText(e), true));
   return {
-    query, setQuery, from, setFrom, to, setTo, shift, setShift, lastVoided,
+    query, setQuery, from, setFrom, to, setTo, shift, setShift,
     page, loading, loadingMore,
     /** Next page, when the list reaches its end. Ignored while a load runs or when everything is shown. */
     loadMore: () => {
@@ -77,22 +75,11 @@ function useRecordList<T>(source: ListSource<T>) {
         if (mine === generation.current) setPage(old => ({ count: next.count, items: [...old.items, ...next.items] }));
       }).finally(() => { fetchingMore.current = false; setLoadingMore(false); });
     },
-    voidRecord: (record: T) => run(async () => {
-      await gateway.voidRecord(source.sheet, source.idOf(record));
-      setLastVoided(record);
-      await reload(filter);
-    }),
-    undoVoid: () => run(async () => {
-      if (!lastVoided) return;
-      await gateway.restoreRecord(source.sheet, source.idOf(lastVoided));
-      setLastVoided(null);
-      await reload(filter);
-    }),
   };
 }
 
-const CAPPING_SOURCE: ListSource<CappingRecord> = { sheet: Sheet.CAPPING, fetch: (f, o) => gateway.listCapping(f, o), idOf: r => r.id };
-const PREFORM_SOURCE: ListSource<PreformRecord> = { sheet: Sheet.PREFORM, fetch: (f, o) => gateway.listPreforms(f, o), idOf: r => r.id };
+const CAPPING_SOURCE: ListSource<CappingRecord> = { fetch: (f, o) => gateway.listCapping(f, o), idOf: r => r.id };
+const PREFORM_SOURCE: ListSource<PreformRecord> = { fetch: (f, o) => gateway.listPreforms(f, o), idOf: r => r.id };
 
 
 const makeStyles = (c: Palette) => StyleSheet.create({
@@ -101,14 +88,11 @@ const makeStyles = (c: Palette) => StyleSheet.create({
   lineLabel: { color: c.muted },
   card: { borderWidth: 1, borderColor: c.border, backgroundColor: c.surface, borderRadius: 12, padding: 12, marginTop: 10 },
   cardHighlight: { borderColor: c.danger, backgroundColor: c.dangerSoft },
-  cardHeader: { flexDirection: 'row', alignItems: 'center' },
-  cardTitle: { flex: 1, color: c.text, fontWeight: '700', fontSize: 16 },
+  cardTitle: { color: c.text, fontWeight: '700', fontSize: 16 },
   listTitleRow: { flexDirection: 'row', alignItems: 'center' },
   listTitle: { flex: 1, color: c.text, fontSize: 18, fontWeight: '700' },
   row: { flexDirection: 'row', gap: 10 },
   summary: { color: c.muted, fontSize: 14, marginTop: 12 },
-  undo: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.surfaceAlt, borderRadius: 10, padding: 10, marginTop: 10 },
-  undoText: { flex: 1, color: c.text },
   footer: { color: c.muted, fontSize: 13, textAlign: 'center', marginTop: 14 },
 });
 
@@ -122,14 +106,11 @@ function Line({ label, value, bold }: { label: string; value: string; bold?: boo
 }
 
 /** One record as a card: the iPhone screen is too narrow for the table of the Zebra. */
-function RecordCard({ highlight, title, children, onVoid }: { highlight: boolean; title: string; children: React.ReactNode; onVoid: () => void }) {
+function RecordCard({ highlight, title, children }: { highlight: boolean; title: string; children: React.ReactNode }) {
   const s = useThemedStyles(makeStyles);
   return (
     <View style={[s.card, highlight && s.cardHighlight]}>
-      <View style={s.cardHeader}>
-        <Text style={s.cardTitle}>{title}</Text>
-        <AppButton title="Anular" small onPress={onVoid} />
-      </View>
+      <Text style={s.cardTitle}>{title}</Text>
       {children}
     </View>
   );
@@ -141,7 +122,7 @@ function RecordCard({ highlight, title, children, onVoid }: { highlight: boolean
  */
 function RecordList<T>(props: {
   top: ReactElement; title: string; list: ReturnType<typeof useRecordList<T>>; idOf: (r: T) => string; searchHint: string;
-  summaryExtra: string; url: string; undoText: (r: T) => string; renderItem: (r: T) => ReactElement;
+  summaryExtra: string; url: string; renderItem: (r: T) => ReactElement;
 }) {
   const s = useThemedStyles(makeStyles);
   const { list } = props;
@@ -164,12 +145,6 @@ function RecordList<T>(props: {
         <DropdownField label="Turno" options={[['', 'Todos'], ...SHIFTS.map(v => [v, v] as [string, string])]} value={list.shift} onChange={list.setShift} />
         {list.loading && <LoadingBar />}
         <Text style={s.summary}>{summary}</Text>
-        {list.lastVoided && (
-          <View style={s.undo}>
-            <Text style={s.undoText}>{props.undoText(list.lastVoided)}</Text>
-            <AppButton title="Deshacer" small onPress={() => void list.undoVoid()} />
-          </View>
-        )}
       </AppCard>
     </View>
   );
@@ -198,10 +173,8 @@ function CappingRecords({ url, top }: { url: string; top: ReactElement }) {
   return (
     <RecordList top={top} title="Envasado y tapado" list={list} idOf={CAPPING_SOURCE.idOf} url={url} searchHint="Lote, O/P, caja u operario"
       summaryExtra={notCompliant > 0 ? ` · ${notCompliant} no conforme${notCompliant > 1 ? 's' : ''} entre los cargados` : ''}
-      undoText={r => `Anulaste la caja ${r.box}.`}
       renderItem={r => (
-        <RecordCard highlight={!isCappingCompliant(r)} title={`Caja ${r.box} · ${LocalDates.isoToDayMonthYear(r.processDate)} ${r.cappingTime}`}
-          onVoid={() => void list.voidRecord(r)}>
+        <RecordCard highlight={!isCappingCompliant(r)} title={`Caja ${r.box} · ${LocalDates.isoToDayMonthYear(r.processDate)} ${r.cappingTime}`}>
           <Line label="Lote" value={r.lot} bold /><Line label="O/P" value={r.order} /><Line label="Elaboración" value={r.productionDate} />
           <Line label="Aroma / Apariencia" value={`${ok(r.isAromaOk)} / ${ok(r.isAppearanceOk)}`} />
           <Line label="Turno" value={r.shift} /><Line label="Operario" value={r.operator} />
@@ -216,10 +189,8 @@ function PreformRecords({ url, top }: { url: string; top: ReactElement }) {
   return (
     <RecordList top={top} title="Preforma" list={list} idOf={PREFORM_SOURCE.idOf} url={url} searchHint="Lote, FIFO, código u operador"
       summaryExtra={outOfSpec > 0 ? ` · ${outOfSpec} fuera de norma entre los cargados` : ''}
-      undoText={r => `Anulaste la carga del lote ${r.lot || 'sin lote'}.`}
       renderItem={r => (
-        <RecordCard highlight={!isPreformCompliant(r)} title={`Lote ${r.lot || '—'} · ${LocalDates.isoToDayMonthYear(r.loadDate)} ${r.loadTime}`}
-          onVoid={() => void list.voidRecord(r)}>
+        <RecordCard highlight={!isPreformCompliant(r)} title={`Lote ${r.lot || '—'} · ${LocalDates.isoToDayMonthYear(r.loadDate)} ${r.loadTime}`}>
           <Line label="FIFO" value={r.fifo} /><Line label="Preforma" value={r.preformFormat} /><Line label="Resina" value={r.resin} />
           <Line label="Cantidad" value={r.quantity === null ? '' : thousands.format(r.quantity)} />
           <Line label="Inspección" value={r.inspection} bold={!isPreformCompliant(r)} /><Line label="Formato" value={r.productFormat} />

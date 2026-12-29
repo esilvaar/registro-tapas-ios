@@ -1,45 +1,44 @@
 /**
- * Reader of the preform pallet label: the contract for the AI model that is not trained yet.
- *
- * The "Preforma por etiqueta" screen only talks to [preformLabelReader]. When the model exists:
- *  1. Export it to ONNX and copy it to `assets/models/` (metro.config.js already bundles .onnx files).
- *  2. Load it in the reader WebView (`src/reader/webview/entry.ts`, a new `op`) and add a method to
- *     `readerBridge`, the same way as the cap box label.
- *  3. Replace `PendingPreformLabelReader` with a class that calls it and returns a [PreformLabelReading].
+ * Reader of the preform pallet label, as the Preforma screen uses it. The models run in the reader WebView
+ * (webview/entry.ts, on preformLabelEngine.ts); readerBridge.tsx sends them there.
  * The field keys are those of `PREFORM_FIELDS` (src/domain/fields.ts): they are the spreadsheet columns.
  */
-
-/** One field read from the label. A doubtful reading is marked "Revisar" on the form. */
-export interface PreformFieldReading {
-  value: string;
-  isConfident: boolean;
-}
+import type { FieldReading } from './labelReader';
+import type { ModelState } from './onDemandModel';
+import { readerBridge } from './readerBridge';
 
 export interface PreformLabelReading {
   isLabelFound: boolean;
   /** Shown to the operator when the label was not found. */
   message: string;
-  /** Keyed by PreformField; a missing key means the model did not read that field. */
-  fields: Record<string, PreformFieldReading>;
+  /** Keyed by PreformField. FIFO is not on the label, so it is never here. */
+  fields: Record<string, FieldReading>;
+  /** Straightened label (1000 × 1960) as a JPEG data URL. */
+  rectifiedImage: string | null;
   totalMs: number;
 }
 
 export interface PreformLabelReader {
-  /** False until the model is installed: the screen then lets the data be typed by hand. */
-  readonly isAvailable: boolean;
+  /** Loads the model ahead of the first photo. A failure is shown by [getState], and [read] tries again. */
+  preload(): void;
+  /** "Reintentar" after a failed load. */
+  retry(): void;
   /** Reads an upright JPEG photo (base64 without the data: prefix). */
   read(photoBase64: string): Promise<PreformLabelReading>;
+  subscribe(listener: () => void): () => void;
+  getState(): ModelState;
 }
 
-export const PREFORM_MODEL_MISSING = 'El lector de etiquetas de preforma aún no está instalado. Completa los datos a mano.';
+const NOT_FOUND = 'No encontré la etiqueta de la preforma. Encuádrala completa y toma otra foto.';
 
-/** Placeholder until the model exists. */
-class PendingPreformLabelReader implements PreformLabelReader {
-  readonly isAvailable = false;
-
-  async read(): Promise<PreformLabelReading> {
-    throw new Error(PREFORM_MODEL_MISSING);
-  }
-}
-
-export const preformLabelReader: PreformLabelReader = new PendingPreformLabelReader();
+export const preformLabelReader: PreformLabelReader = {
+  preload: () => { readerBridge.preformModel.request().catch(e => console.warn('[reader] preform model not loaded', e)); },
+  // If the page itself failed it starts again from zero, and brings this model back.
+  retry: () => { if (readerBridge.getState().kind === 'failed') readerBridge.retry(); else preformLabelReader.preload(); },
+  async read(photoBase64) {
+    const result = await readerBridge.readPreform(photoBase64);
+    return { ...result, message: result.isLabelFound ? '' : NOT_FOUND };
+  },
+  subscribe: readerBridge.subscribe,
+  getState: readerBridge.preformModel.getState,
+};

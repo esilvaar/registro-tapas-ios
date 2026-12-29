@@ -1,5 +1,5 @@
 import { RecordUploader } from './appsScriptClient';
-import { Json, Key } from './records';
+import { currentSheetKey, Json, Key } from './records';
 
 /** One queued record and its sheet. The keys "hoja" and "registro" are the format of cola.json: do not change them. */
 export interface QueueItem {
@@ -24,7 +24,6 @@ export interface QueueState {
 export interface QueueOptions {
   storage: QueueStorage;
   uploader: RecordUploader;
-  deviceName: string;
   newId: () => string;
   now?: () => string;
   sleep?: (ms: number) => Promise<void>;
@@ -81,13 +80,12 @@ export class SubmissionQueue {
 
   // ---- public API
 
-  /** Adds a record with its ID, timestamp and device, and returns it. It does not wait for the network. */
+  /** Adds a record with its ID and timestamp, and returns it. It does not wait for the network. */
   add(sheet: string, record: Json): Json {
     const full: Json = {
       ...record,
       [Key.ID]: this.options.newId(),
       [Key.REGISTERED_AT]: this.now(),
-      [Key.DEVICE]: this.options.deviceName,
     };
     void this.enqueue(sheet, full).then(() => this.retryNow());
     return full;
@@ -189,7 +187,10 @@ export class SubmissionQueue {
   private async upload(batch: QueueItem[]): Promise<Set<string>> {
     const accepted = new Set<string>();
     const bySheet = new Map<string, Json[]>();
-    batch.forEach(item => bySheet.set(item.hoja, [...(bySheet.get(item.hoja) ?? []), item.registro]));
+    batch.forEach(item => {
+      const sheet = currentSheetKey(item.hoja);
+      bySheet.set(sheet, [...(bySheet.get(sheet) ?? []), item.registro]);
+    });
     for (const [sheet, records] of bySheet) {
       for (let i = 0; i < records.length; i += CHUNK_SIZE) {
         const result = await this.options.uploader.save(sheet, records.slice(i, i + CHUNK_SIZE));
